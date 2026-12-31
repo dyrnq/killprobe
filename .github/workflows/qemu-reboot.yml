@@ -108,7 +108,10 @@ jobs:
             - [ systemctl, restart, docker ]
             # 3) 起一个「PID 1 不认 SIGTERM」的容器(php cli-server)
             #    --restart always 让它在下面的重启后还能回来
-            - [ docker, run, -d, --name, offender, --restart, always, php:8.4-cli, php, -S, "0.0.0.0:8080", "-t", "/app" ]
+            #    ⚠️ php -S 必须有一个**存在的** docroot,否则它启动即退出 →
+            #       容器被 --restart always 拉着无限重启
+            - [ sh, -c, 'mkdir -p /app && echo "<?php echo 1;" > /app/index.php' ]
+            - [ docker, run, -d, --name, offender, --restart, always, -v, /app:/app, php:8.4-cli, php, -S, "0.0.0.0:8080", "-t", "/app" ]
             # 4) 通知 host:准备就绪,可以重启了
             - [ sh, -c, 'touch /var/lib/cloud/instance/killprobe-ready' ]
           EOF
@@ -193,6 +196,11 @@ jobs:
           set -euo pipefail
           ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 '
             set -e
+            # 等容器真的跑起来(--restart always 的容器可能正在重启循环里)
+            for i in $(seq 1 20); do
+              [ "$(sudo docker inspect -f "{{.State.Status}}" offender 2>/dev/null)" = "running" ] && break
+              sleep 3
+            done
             echo "--- live-restore ---"
             sudo docker info --format "{{.LiveRestoreEnabled}}"
             echo "--- 容器 ---"
