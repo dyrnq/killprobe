@@ -270,19 +270,32 @@ SSH 进去触发真关机,串口输出落文件直接抓 console。
 [`poc/`](poc/) 下是一套可复现的最小镜像,每个变种一个独立目录,自带 `src/` 和
 `Dockerfile`(构建上下文就是该目录),互不掺杂:
 
-| 目录 | 内容 | 预期(无 `--init`) |
-|---|---|---|
-| `poc/php/` | `php -S` (cli-server SAPI) | 137 卡住 |
-| `poc/python/` | `python3` 默认 | 137 卡住 |
-| `poc/pythonsig/` | `python3` + SIGTERM handler | **0 优雅退出** |
-| `poc/java/` | 纯 `main` | 143 优雅 |
-| `poc/javahook/` | 同一 JVM + 卡死的 shutdown hook | 137 卡住(模式②) |
-| `poc/springboot/` | 最小 Spring Boot 应用(Maven 构建) | 143 优雅 |
-| `poc/rust/` | Rust 静态二进制 | 137 卡住 |
-| `poc/go/` | Go 静态二进制 | 2(Go 自己的兜底,见 docs) |
-| `poc/gohook/` | Go + `signal.Notify` 后 handler 卡死 | 137 卡住(模式②) |
-| `poc/nodehook/` | Node + `process.on('SIGTERM')` 后卡死 | 137 卡住(模式②) |
-| `poc/compare.sh` | 跑矩阵,输出 markdown 表格 + `matrix.tsv` | |
+| 目录 | 运行时 / 版本 | 基础镜像 | 预期(无 `--init`) |
+|---|---|---|---|
+| `poc/php/` | PHP **8.4** (cli-server SAPI) | `php:8.4-cli` | 137 卡住 |
+| `poc/python/` | Python **3.13** (默认,无 handler) | `python:3.13-slim` | 137 卡住 |
+| `poc/pythonsig/` | Python **3.13** (+SIGTERM handler) | `python:3.13-slim` | **0 优雅退出** |
+| `poc/java/` | OpenJDK **21** (纯 main) | `eclipse-temurin:21-jdk` → `21-jre` | 143 优雅 |
+| `poc/javahook/` | OpenJDK **21** (+卡死的 shutdown hook) | `eclipse-temurin:21-jdk` → `21-jre` | 137 卡住(模式②) |
+| `poc/springboot/` | Spring Boot **3.4.5** / OpenJDK **21** | `maven:3.9-eclipse-temurin-21` → `21-jre` | 143 优雅 |
+| `poc/rust/` | Rust **1.98** | `rust:1.98-slim` → `debian:bookworm-slim` | 137 卡住 |
+| `poc/go/` | Go **1.23** | `golang:1.23-alpine` → `alpine:3` | 2(Go 自己的兜底,见 docs) |
+| `poc/gohook/` | Go **1.23** (+`signal.Notify` 后卡死) | `golang:1.23-alpine` → `alpine:3` | 137 卡住(模式②) |
+| `poc/nodehook/` | Node **22** (+`process.on('SIGTERM')` 后卡死) | `node:22-alpine` | 137 卡住(模式②) |
+| `poc/compare.sh` | 跑矩阵,输出 markdown 表格 + `matrix.tsv` | | |
+
+每个变种目录里还有两处版本声明:
+
+- **`poc/<变种>/VERSION`** —— 静态声明:运行时版本、基础镜像、以及**用来实测版本的 probe 命令**
+- **`poc/<变种>/Dockerfile`** 的头部注释 —— 同一份信息
+
+而 CI 跑矩阵时会**在容器里实测**版本(`docker exec` 跑 VERSION 里的 probe),
+把确切版本写进 `matrix.md` / `matrix.tsv` 的「运行时版本」列 —— 所以 artifact 里
+记的是**当时真正测的那个 patch 版本**,而不是写死的标签。
+(rust / go 的工具链版本在构建阶段写进镜像里的 `/toolchain.version` 再读出来。)
+
+> ⚠️ 基础镜像用的是**浮动 tag**(`php:8.4-cli` 会随 8.4.x 漂移),所以必须靠上面那个
+> 实测列才能确定某次结果对应的是哪个确切版本。
 
 ```bash
 cd poc && ./compare.sh          # 全部运行时

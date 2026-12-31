@@ -1,0 +1,7 @@
+# rust 变种的被测版本
+# 本文件是静态声明;CI 每次跑 matrix 会实测并记录到 matrix.md / matrix.tsv 的
+# 「运行时版本」列(用下面的 probe 命令在容器里查),所以实际测的是哪个 patch
+# 版本,artifact 里一清二楚。
+runtime:  Rust 1.98
+image:    rust:1.98-slim / debian:bookworm-slim
+probe:    cat /toolchain.version

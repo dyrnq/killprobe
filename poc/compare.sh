@@ -63,12 +63,13 @@ declare -A DISPLAY_NAME=(
 hr() { printf '%s\n' ""; }
 
 row() {
-    # $1=runtime $2=init(yes/no) $3=signal $4=handler $5=nspid $6=secs $7=code $8=verdict
-    printf '| %s | %s | %s | %s | %s | %ss | %s | %s |\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8"
+    # $1=runtime $2=init $3=signal $4=handler $5=nspid $6=secs $7=code $8=verdict $9=版本
+    printf '| %s | %s | %s | %s | %s | %ss | %s | %s | %s |\n' \
+        "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9"
     # 同一行再写一份机器可读的 TSV,给 CI 的断言用
     # (表格里用的是显示名,断言要按 key 匹配,所以另存一份)
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$RUNTIME" "$2" "${3}" "$4" "$5" "$6" "$7" >> "${OUT_DIR}/matrix.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$RUNTIME" "$2" "${3}" "$4" "$5" "$6" "$7" "$9" >> "${OUT_DIR}/matrix.tsv"
 }
 
 # --- 测单个组合 -------------------------------------------------------------
@@ -87,7 +88,7 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
     local err
     if ! err=$(docker run "${runargs[@]}" "$image" 2>&1 >/dev/null); then
         echo "  [$RUNTIME/$useinit/${signal:-默认}] docker run 失败: $err"
-        row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "启动失败"
+        row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "启动失败" "?"
         return
     fi
 
@@ -113,6 +114,11 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
 m=int('${handler:-0}',16)
 print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
 
+    # 实测运行时版本 —— probe 命令来自该变种的 VERSION 文件
+    local probe version
+    probe=$(awk -F':' '/^probe:/{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2; exit}' "$RUNTIME/VERSION" 2>/dev/null)
+    version=$(docker exec "$name" sh -c "$probe" 2>&1 | grep -oE '[0-9]+(\.[0-9]+)*' | head -1)
+
     # docker stop:测耗时和退出码
     local start end code secs
     start=$(date +%s%N)
@@ -134,7 +140,7 @@ print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
 
     row "${DISPLAY_NAME[$RUNTIME]:-$RUNTIME}" "$useinit" "${signal:-SIGTERM(默认)}" \
         "$has_term" "${nspid:-?}" \
-        "$((secs / 1000)).$((secs % 1000 / 100))" "$code" "$verdict"
+        "$((secs / 1000)).$((secs % 1000 / 100))" "$code" "$verdict" "${version:-?}"
 
     # 异常退出码时把容器日志打出来(panic 之类)
     case "$code" in
@@ -168,8 +174,8 @@ fi
 echo
 echo "### 各运行时作为容器 PID 1 的关停行为"
 echo
-echo '| 运行时 | --init | stop 信号 | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit code | 判定 |'
-echo '|---|---|---|---|---|---|---|---|'
+echo '| 运行时 | --init | stop 信号 | 运行时版本 | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit code | 判定 |'
+echo '|---|---|---|---|---|---|---|---|---|'
 
 for rt in "${RUNTIMES[@]}"; do
     RUNTIME="$rt"
