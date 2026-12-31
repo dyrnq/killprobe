@@ -18,28 +18,58 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 
 > CI 实跑(`runtime-matrix.yml` → artifact `runtime-matrix`),2026-12-31。
 > `STOP_TIMEOUT=5`;**应用 NSpid 末位** = 1 表示应用自己就是容器的 namespace init。
+> 表格里是显示名,`matrix.tsv` 里是运行时 key。
 
-| 运行时 | --init | stop 信号 | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit | 判定 |
-|---|---|---|---|---|---|---|---|
-| **php** (cli-server) | no | SIGTERM | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **php** | yes | SIGTERM | 无 | **7** | 0.0s | 143 | 优雅退出 ✓ |
-| **php** | no | SIGINT | 无 | 1 | 0.1s | 0 | 正常退出 ✓ |
-| **php** | yes | SIGINT | 无 | 7 | 0.0s | 0 | 正常退出 ✓ |
-| **python3** | no | SIGTERM | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **python3** | yes | SIGTERM | 无 | **7** | 0.1s | 143 | 优雅退出 ✓ |
-| **java** (纯 main) | no | SIGTERM | **有** | 1 | 0.1s | 143 | 优雅退出 ✓ |
-| **java** | yes | SIGTERM | 有 | 7 | 0.1s | 143 | 优雅退出 ✓ |
-| **javahook** | no | SIGTERM | 有 | 1 | 5.0s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **javahook** | **yes** | SIGTERM | 有 | 7 | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **springboot** | no | SIGTERM | 有 | 1 | 0.1s | 143 | 优雅退出 ✓ |
-| **springboot** | yes | SIGTERM | 有 | 7 | 0.1s | 143 | 优雅退出 ✓ |
-| **rust** | no | SIGTERM | 无 | **1** | 5.0s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **rust** | yes | SIGTERM | 无 | **7** | 0.1s | 143 | 优雅退出 ✓ |
-| **go** | no | SIGTERM | 有 | 1 | 0.0s | **2** | **异常退出码 2**(见下方待解) |
-| **go** | yes | SIGTERM | 有 | 7 | 0.0s | 143 | 优雅退出 ✓ |
+| 运行时 | --init | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit | 判定 |
+|---|---|---|---|---|---|---|
+| **php** (cli-server) | no | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **php** | yes | 无 | **7** | 0.0s | 143 | 优雅退出 ✓ |
+| **php** | no | (SIGINT) | 1 | 0.0s | 0 | 正常退出 ✓ |
+| **php** | yes | (SIGINT) | 7 | 0.0s | 0 | 正常退出 ✓ |
+| **python3** (默认) | no | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **python3** | yes | 无 | **7** | 0.0s | 143 | 优雅退出 ✓ |
+| **python3 + TERM handler** | no | **有** | 1 | **0.0s** | **0** | **正常退出 ✓** |
+| **python3 + TERM handler** | yes | 有 | 7 | 0.0s | 0 | 正常退出 ✓ |
+| **java** (纯 main) | no | **有** | 1 | 0.0s | 143 | 优雅退出 ✓ |
+| **java** | yes | 有 | 7 | 0.0s | 143 | 优雅退出 ✓ |
+| **javahook**(同一 JVM,加了会睡 300s 的 shutdown hook) | no | 有 | 1 | 5.1s | **137** | **卡住 ✗** |
+| **javahook** | **yes** | 有 | 7 | 5.1s | **137** | **卡住 ✗** |
+| **springboot** | no | 有 | 1 | 0.1s | 143 | 优雅退出 ✓ |
+| **springboot** | yes | 有 | 7 | 0.1s | 143 | 优雅退出 ✓ |
+| **rust** | no | 无 | **1** | 5.0s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **rust** | yes | 无 | **7** | 0.1s | 143 | 优雅退出 ✓ |
+| **go** | no | 有 | 1 | 0.0s | **2** | 见下 |
+| **go** | yes | 有 | 7 | 0.0s | 143 | 优雅退出 ✓ |
+| **go + Notify 卡死** | no | 有 | 1 | 5.0s | **137** | **卡住 ✗** |
+| **go + Notify 卡死** | **yes** | 有 | 7 | 5.1s | **137** | **卡住 ✗** |
+| **node + TERM 卡死** | no | 有 | 1 | 5.1s | **137** | **卡住 ✗** |
+| **node + TERM 卡死** | **yes** | 有 | 7 | 5.0s | **137** | **卡住 ✗** |
 
-**NSpid 末位这一列把判定标准直接可视化了**:无 `--init` 时是 **1**(应用就是容器的
+**`NSpid` 末位这一列把判定标准直接可视化了**:无 `--init` 时是 **1**(应用就是容器的
 namespace init,受 PID-1 保护),加 `--init` 后变成 **7**(降为普通进程)。
+
+### 两组对照把结论钉死
+
+**A. 同一门语言,只差一个 handler**
+
+| | 无 `--init` | 有 `--init` |
+|---|---|---|
+| **python3(默认)** | 5.1s → **137 卡住** ✗ | 0.0s → 143 ✓ |
+| **python3(+TERM handler)** | **0.0s → 0 正常退出** ✓ | 0.0s → 0 ✓ |
+
+**同一门语言、同一套镜像,只差几行代码,结果从「卡住」变成「优雅退出」。**
+→ **决定权在写法,不在语言。**
+
+**B. 模式② 的三个独立实现**
+
+| | 无 `--init` | 有 `--init` |
+|---|---|---|
+| **javahook**(JVM shutdown hook 卡死) | 137 ✗ | **137** ✗ |
+| **go + Notify 卡死**(signal.Notify 后不退出) | 137 ✗ | **137** ✗ |
+| **node + TERM 卡死**(process.on 后不退出) | 137 ✗ | **137** ✗ |
+
+三个完全不同的运行时、不同的信号机制,**加不加 `--init` 都一样卡住** ——
+因为信号**递送到了**,问题在 handler 逻辑。`--init` 只修模式①。
 
 ### go 的 exit 2:不是 bug,是 Go runtime 的兜底 —— 而且是同一个内核规则
 
@@ -116,6 +146,17 @@ Rust std 不注册 SIGTERM handler → 默认动作=终止:
 
 Go runtime 启动时就给一大票信号装了 handler(为了支持 `os/signal.Notify`),
 但没订阅者时 handler 走 `dieFromSignal` 照样终止 —— **既递送得到,又死得掉**。
+
+**3.5 一旦装了 handler,就轮到你负责退出了 —— 而且 `--init` 帮不上忙。**
+
+`python3 + TERM handler` 说明「handler 能救你」;但 `go + Notify 卡死` 和
+`node + TERM 卡死` 说明「handler 也能害你」:
+
+- Go 一旦 `signal.Notify`,就**不再自动终止**了 —— 退不退全看你的 handler
+- Node 一旦注册 `process.on('SIGTERM')`,默认的终止行为就被抑制
+
+两者都有 TERM handler(信号递送得到),但 handler 卡住 → 进程不退 → 有无 `--init`
+都是 137。**`--init` 只修模式①。**
 
 **4. Java 有另一种失败模式(模式②)。**
 
