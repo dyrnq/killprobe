@@ -77,6 +77,10 @@ docker stop ──► SIGTERM ──► 等 N 秒 ──► SIGKILL
 唯一有效的方向是**给程序装那个信号的 handler**,或者加 `--init`。
 详见 [docs/matrix.md](docs/matrix.md#信号维度内核丢的不是sigterm是一整类信号)。
 
+还有一个反向的坑:**JVM 收到 SIGQUIT 只 dump 线程栈、不退出**(`kill -3` 就是 jstack
+的实现方式)→ `docker stop --signal=SIGQUIT` 停 Java 容器同样停不掉,只能等宽限期
+后被 SIGKILL。这属于「信号递送到了但进程不退」,`--init` 也救不了。
+
 于是当一个进程同时满足:
 
 1. 它是 PID namespace 的 init(`/proc/<pid>/status` 的 `NSpid` 末位 == 1)

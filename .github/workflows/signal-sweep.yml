@@ -82,16 +82,36 @@ jobs:
           echo "    唯一有效的方向是给程序装 handler,或者加 --init。"
           exit $fail
 
-      - name: 断言 —— 加了 --init 之后谁都不卡
+      - name: 断言 —— 加了 --init 之后不卡(模式② 变体除外)
         run: |
           set -uo pipefail
           fail=0
           while IFS=$'\t' read -r rt init method sig secs code; do
             [ "$init" = "yes" ] || continue
             [ "$method" = "stop" ] || continue
+            # 模式② 变体(handler 故意卡住)本来就该卡,不参与这条断言
+            [ "$rt" = "nodehook" ] && continue
+            # JVM 收到 SIGQUIT 只 dump 线程栈、**不退出**(kill -3 就是 jstack 的
+            # 实现方式)→ 这是模式② 的另一个样本,同样不参与断言
+            [ "$rt" = "java" ] && [ "$sig" = "SIGQUIT" ] && continue
             [ "$code" = "137" ] && { echo "  ✗ $rt ($sig) 带 --init 仍然卡住"; fail=1; }
           done < sweep.tsv
-          [ "$fail" = "0" ] && echo "  ✓ 带 --init 时没有任何组合卡住"
+          [ "$fail" = "0" ] && echo "  ✓ 带 --init 时没有任何组合卡住(模式② 变体除外)"
+          exit $fail
+
+      - name: 断言 —— 模式②:handler 卡住 / JVM 的 SIGQUIT,加 --init 也救不了
+        run: |
+          set -uo pipefail
+          fail=0
+          # nodehook 的 SIGTERM handler 故意不退出
+          code=$(awk -F'\t' '$1=="nodehook" && $2=="yes" && $3=="stop" && $4=="SIGTERM" {print $6; exit}' sweep.tsv)
+          echo "  nodehook (+TERM 卡死, 带 --init) exit=$code"
+          [ "$code" = "137" ] || { echo "    ✗ 期望 137"; fail=1; }
+          # JVM 收到 SIGQUIT 只 dump 线程栈,不退出
+          code=$(awk -F'\t' '$1=="java" && $2=="yes" && $3=="stop" && $4=="SIGQUIT" {print $6; exit}' sweep.tsv)
+          echo "  java (SIGQUIT, 带 --init) exit=$code"
+          [ "$code" = "137" ] || { echo "    ✗ 期望 137"; fail=1; }
+          echo "  → 这两个都是「信号递送到了但进程不退」(模式②),--init 无能为力"
           exit $fail
 
       - name: 断言 —— docker kill 恒为 137
