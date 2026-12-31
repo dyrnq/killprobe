@@ -1,0 +1,129 @@
+# 横向对比:各运行时作为容器 PID 1 时的关停行为
+
+> 这份表是**结论**;实际数字由 CI 每次跑 [`runtime-matrix.yml`](../.github/workflows/runtime-matrix.yml)
+> 现算(见 job 产出的 `matrix.md` artifact)。
+> 判据与源码链条见 [finding.md](finding.md)。
+
+## 测法
+
+```bash
+docker run -d [--init] <image>          # 应用作为容器 PID 1
+docker stop --timeout 5 <name>           # 看耗时和退出码
+```
+
+- `exit 143` = SIGTERM 生效,进程优雅退出
+- `exit 137` = 宽限期(5s)耗尽后被 **SIGKILL 强杀** —— 也就是「关机会卡住」
+
+## 实测矩阵
+
+> CI 实跑(`runtime-matrix.yml` → artifact `runtime-matrix`),2026-12-31。
+> `STOP_TIMEOUT=5`;**应用 NSpid 末位** = 1 表示应用自己就是容器的 namespace init。
+
+| 运行时 | --init | stop 信号 | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit | 判定 |
+|---|---|---|---|---|---|---|---|
+| **php** (cli-server) | no | SIGTERM | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **php** | yes | SIGTERM | 无 | **7** | 0.0s | 143 | 优雅退出 ✓ |
+| **php** | no | SIGINT | 无 | 1 | 0.1s | 0 | 正常退出 ✓ |
+| **php** | yes | SIGINT | 无 | 7 | 0.0s | 0 | 正常退出 ✓ |
+| **python3** | no | SIGTERM | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **python3** | yes | SIGTERM | 无 | **7** | 0.1s | 143 | 优雅退出 ✓ |
+| **java** (纯 main) | no | SIGTERM | **有** | 1 | 0.1s | 143 | 优雅退出 ✓ |
+| **java** | yes | SIGTERM | 有 | 7 | 0.1s | 143 | 优雅退出 ✓ |
+| **javahook** | no | SIGTERM | 有 | 1 | 5.0s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **javahook** | **yes** | SIGTERM | 有 | 7 | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **springboot** | no | SIGTERM | 有 | 1 | 0.1s | 143 | 优雅退出 ✓ |
+| **springboot** | yes | SIGTERM | 有 | 7 | 0.1s | 143 | 优雅退出 ✓ |
+| **rust** | no | SIGTERM | 无 | **1** | 5.0s | **137** | **超时后被 SIGKILL 强杀 ✗** |
+| **rust** | yes | SIGTERM | 无 | **7** | 0.1s | 143 | 优雅退出 ✓ |
+| **go** | no | SIGTERM | 有 | 1 | 0.0s | **2** | **异常退出码 2**(见下方待解) |
+| **go** | yes | SIGTERM | 有 | 7 | 0.0s | 143 | 优雅退出 ✓ |
+
+**NSpid 末位这一列把判定标准直接可视化了**:无 `--init` 时是 **1**(应用就是容器的
+namespace init,受 PID-1 保护),加 `--init` 后变成 **7**(降为普通进程)。
+
+### 待解:go 在无 `--init` 时退出码是 2
+
+go 有 SIGTERM handler,却不是 143、也不是 137,而是 **2**,且**没有任何 panic/fatal 输出**
+(容器 stdout 只有 `[go] sleeping, waiting for SIGTERM`)。容器是在 `docker stop`
+之前就已经退出了(耗时 0.0s)。
+
+Go 的 `exit(2)` 只来自 `fatalpanic`/`fatalthrow`,而两者都会先往 stderr 打一行
+`fatal error: ...` —— 实测没抓到,所以这条路径对不上。尚未定位,留作待解问题。
+
+## 实测的信号掩码
+
+| 运行时 | `SigCgt` | 捕获的信号 |
+|---|---|---|
+| Java (corretto 21) | `0x0000000101005ccf` | INT, QUIT, ILL, BUS, FPE, SEGV, USR2, PIPE, **TERM** |
+| Go 1.23.1 | `0xfffffffd7fc1feff` | INT, QUIT, ILL, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, **TERM**, CHLD, URG, WINCH |
+| node | `0x0000000100004602` | …, **TERM**, … |
+| socat | `0x00000000000146ef` | …, **TERM**, … |
+| **Rust 1.98.1** | `0x0000000000000440` | BUS, SEGV(**无 TERM**) |
+| **php cli-server** | `0x0000000000000002` | INT |
+| **python3 (默认)** | `0x0000000000000002` | INT |
+| **bash** | `0x000000004b813efb` | INT, ILL, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, CHLD, WINCH(**无 TERM**) |
+
+## 结论
+
+**1. 决定会不会卡住关机的是「有没有 SIGTERM handler」,不是「会不会优雅关闭」。**
+
+SIGTERM 的默认动作本来就是终止。装了 handler 反而要靠 handler 自己去退(可能卡);
+没装 handler 的话,只要不是 namespace init,一发就死 —— **快得很**。
+
+**2. Rust 比 Go/Java 更危险,看着反直觉但很直白。**
+
+Rust std 不注册 SIGTERM handler → 默认动作=终止:
+- 不在 namespace init 位置 → 秒死 ✓
+- **当 namespace init → 内核按「没 handler 就丢弃」的规则把 SIGTERM 丢了 → 只能等 SIGKILL → 卡满超时** ✗
+
+> **「不装 handler」平时是优点,当 PID 1 反而是致命伤。**
+
+**3. Go 是最安全的组合。**
+
+Go runtime 启动时就给一大票信号装了 handler(为了支持 `os/signal.Notify`),
+但没订阅者时 handler 走 `dieFromSignal` 照样终止 —— **既递送得到,又死得掉**。
+
+**4. Java 有另一种失败模式(模式②)。**
+
+JVM 有 handler → 信号递送得到 → 但会先跑 **shutdown hook** 再退出。hook 卡住照样拖住关机:
+
+```java
+Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+    try { Thread.sleep(600000); } catch (Exception e) {}
+}));
+```
+
+实测:3 秒后进程仍存活,JVM 在跑 hook。Spring Boot 用的就是这条路
+(`AbstractApplicationContext#registerShutdownHook`),所以 **hook 里做「等连接池排空」
+这类可能卡住的事**,就会把主机关机拖住 —— 而且此时信号是**递送到了**的,
+内核那条规则完全不适用。
+
+**5. `--init` 一次性解决模式①。**
+
+它把「收养孤儿 + 回收僵尸」从应用身上卸下来(应用通常不写这逻辑,当 init 时僵尸会在
+容器里堆积),同时让应用**不再是 namespace init** → 内核那条「丢默认动作信号」的规则
+不再适用 → SIGTERM 恢复默认动作=终止。
+
+**6. 但 `--init` 治不了模式②。**
+
+Java 的 hook 卡住,`--init` 帮不上忙 —— 信号已经递送到了,问题在 handler 逻辑。
+
+矩阵里 **javahook** 这一行就是证据:它跟 `java` 是同一个 JVM,唯一区别是注册了一个
+会睡 300s 的 shutdown hook。结果 **有没有 `--init` 都是 137** —— 因为它压根不是
+模式①(内核那条规则对它不适用),而是模式②。
+
+> 所以看「exit code 137」不足以判断是哪种模式,得配合
+> `NSpid` 末位和 `SigCgt` bit 14 一起看。
+
+## 怎么自己复核
+
+```bash
+pid=$(docker inspect <cid> --format '{{.State.Pid}}')
+grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk|^State' /proc/$pid/status
+```
+
+- `NSpid` 末位 == 1 → 它是 namespace init
+- `SigCgt` bit 14 == 0 → 没有 SIGTERM handler
+- 两条同时成立 → **确诊会卡**
+
+或者直接用 [`../sigcheck.sh`](../sigcheck.sh)。

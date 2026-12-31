@@ -4,7 +4,7 @@
 seed.img
 disk.qcow2
 console.log
-matrix.md
+/matrix.md
 sd.log
 stdout.log
 after-reboot.txt
