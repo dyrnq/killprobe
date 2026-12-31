@@ -1,0 +1,224 @@
+name: qemu-reboot
+
+# 在 QEMU guest 里完整复现「主机关机被卡住」,并抓下 systemd-shutdown 的
+# console 输出 —— 就是原始现场那一行:
+#
+#   [2408563.503628] systemd-shutdown[1]: Waiting for process: 4010576 (php)
+#
+# ── 为什么必须放在 VM 里 ────────────────────────────────────────
+# systemd-shutdown 结尾会调 reboot(RB_POWER_OFF)。如果直接在 runner 上跑它,
+# 有可能把关机的 runner 真的关掉(丢掉日志)。放进 guest 里,最坏情况也只影响
+# guest —— 结构上就不可能伤到 runner。
+#
+# guest 里复现需要三个条件同时成立(缺一不可):
+#   1. live-restore 开着 → dockerd 收到 SIGTERM 时不停容器 → 容器变孤儿
+#   2. 容器的 PID 1 不认 SIGTERM → 内核按 man 7 pid_namespaces 丢弃它
+#   3. host 真的关机 → systemd-shutdown 走 SIGTERM 广播 → 干等 → SIGKILL 兜底
+#
+# ── 串口 ────────────────────────────────────────────────────────
+# systemd-shutdown 无条件 log_set_target(LOG_TARGET_CONSOLE)
+# (src/shutdown/shutdown.c:376) → 只写 /dev/console,既不进 journal 也不进 stdout。
+# 所以 guest 的内核 cmdline 必须有 console=ttyS0,否则抓不到。
+# 第一次启动由 cloud-init 把 console=ttyS0 写进 grub 并 update-grub,
+# 然后重启一次 —— 从第二次启动起串口才有输出。
+#
+# 参考:
+#   systemd v257 src/shutdown/shutdown.c:376/450
+#   man 7 pid_namespaces
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * 1"
+
+jobs:
+  reboot-hang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          [ -w /dev/kvm ] && echo "KVM is ready"
+
+      - name: Install QEMU + cloud-init tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 cloud-image-utils qemu-utils
+
+      - name: 下载 Debian 13 cloud image
+        run: |
+          set -euo pipefail
+          IMG=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
+          wget -q "$IMG" -O disk.qcow2
+          qemu-img resize disk.qcow2 +10G
+          ls -la disk.qcow2
+
+      - name: 生成 cloud-init seed
+        run: |
+          set -euo pipefail
+          cat > user-data <<'EOF'
+          #cloud-config
+          users:
+            - name: vm
+              sudo: ALL=(ALL) NOPASSWD:ALL
+              shell: /bin/bash
+              lock_passwd: true
+          ssh_pwauth: false
+          disable_root: true
+          runcmd:
+            # 1) 让串口有输出(systemd-shutdown 只写 /dev/console)
+            - [ sh, -c, 'sed -i "s|^GRUB_CMDLINE_LINUX_DEFAULT=\"|GRUB_CMDLINE_LINUX_DEFAULT=\"console=ttyS0 |" /etc/default/grub' ]
+            - [ update-grub ]
+            # 2) 装 docker + 开 live-restore
+            - [ apt-get, update ]
+            - [ apt-get, install, -y, docker.io ]
+            - [ sh, -c, 'mkdir -p /etc/docker && echo "{\"live-restore\":true}" > /etc/docker/daemon.json' ]
+            - [ systemctl, restart, docker ]
+            # 3) 起一个「PID 1 不认 SIGTERM」的容器(php cli-server)
+            #    --restart always 让它在下面的重启后还能回来
+            - [ docker, run, -d, --name, offender, --restart, always, php:8.4-cli, php, -S, "0.0.0.0:8080", "-t", "/app" ]
+            # 4) 通知 host:准备就绪,可以重启了
+            - [ sh, -c, 'touch /var/lib/cloud/instance/killprobe-ready' ]
+          EOF
+          cat > meta-data <<'EOF'
+          instance-id: killprobe-001
+          local-hostname: killprobe
+          EOF
+          cloud-localds seed.img user-data meta-data
+          ls -la seed.img
+
+      - name: Setup QEMU
+        uses: etchdroid/qemu-kvm-action/setup@v1
+        with:
+          video-record: false
+
+      - name: Start QEMU
+        id: start-qemu
+        uses: etchdroid/qemu-kvm-action/start@v1
+        with:
+          enable-kvm: true
+          cpu: host
+          smp: 2
+          memory: 2048
+          flags: |
+            -drive
+            file=disk.qcow2,if=virtio,format=qcow2
+            -drive
+            file=seed.img,if=virtio,format=raw
+            -netdev
+            user,id=n0,hostfwd=tcp::2222-:22
+            -device
+            virtio-net-pci,netdev=n0
+            -display
+            none
+            -serial
+            file=console.log
+
+      - name: 等 guest 起来(第一次启动)
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if ssh -p 2222 -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+                 -o UserKnownHostsFile=/dev/null vm@127.0.0.1 true 2>/dev/null; then
+              echo "guest 已就绪 (第 $i 次尝试)"; exit 0
+            fi
+            echo "等待 SSH ... ($i)"; sleep 10
+          done
+          echo "guest 一直没起来"; tail -50 console.log || true; exit 1
+
+      - name: 等 cloud-init 把准备工作做完
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if ssh -p 2222 -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+                 -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
+                 'test -f /var/lib/cloud/instance/killprobe-ready' 2>/dev/null; then
+              echo "cloud-init 准备完成 (第 $i 次尝试)"; exit 0
+            fi
+            sleep 10
+          done
+          echo "cloud-init 超时"; exit 1
+
+      - name: 检查 guest 里的前提条件
+        run: |
+          set -euo pipefail
+          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 '
+            set -e
+            echo "--- live-restore ---"
+            docker info --format "{{.LiveRestoreEnabled}}"
+            echo "--- 容器 ---"
+            docker ps --format "{{.Names}} {{.Status}} {{.Image}}"
+            echo "--- 容器 PID 1 的 NSpid 与信号掩码 ---"
+            docker exec offender sh -c "grep -E \"^NSpid|^SigCgt\" /proc/1/status"
+          '
+
+      - name: 重启 guest(让 console=ttyS0 生效,串口才开始有输出)
+        run: |
+          set -euo pipefail
+          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
+            'sudo systemctl reboot' || true
+          # 等它回来
+          for i in $(seq 1 60); do
+            sleep 10
+            if ssh -p 2222 -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+                 -o UserKnownHostsFile=/dev/null vm@127.0.0.1 true 2>/dev/null; then
+              echo "guest 重启完成 (第 $i 次尝试)"; exit 0
+            fi
+          done
+          echo "guest 重启后没回来"; tail -80 console.log || true; exit 1
+
+      - name: 确认容器在重启后还在(证明 live-restore 起了作用)
+        run: |
+          set -euo pipefail
+          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
+            'docker ps --format "{{.Names}} {{.Status}}"; docker exec offender sh -c "grep -E \"^NSpid|^SigCgt\" /proc/1/status"' \
+            | tee after-reboot.txt
+
+      - name: 触发真正的关机 —— 复现卡顿
+        run: |
+          set -euo pipefail
+          echo "guest 开始关机,systemd-shutdown 会等一个杀不掉的 php ..."
+          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
+            'sudo systemctl poweroff' || true
+          sleep 30
+
+      - name: Stop QEMU
+        if: always()
+        uses: etchdroid/qemu-kvm-action/stop@v1
+        with:
+          run-id: ${{ steps.start-qemu.outputs.run-id }}
+
+      - name: 断言 —— 抓到了 "Waiting for process"
+        run: |
+          set -euo pipefail
+          echo "===== console.log 尾部 ====="
+          tail -60 console.log || true
+          echo "==========================="
+          grep -qE "Waiting for process: [0-9]+ \(php\)" console.log || {
+            echo "没有抓到 —— 复现失败"; exit 1; }
+          echo "✓ 抓到了:"
+          grep -E "Waiting for process: [0-9]+ \(php\)" console.log
+
+      - name: 断言 —— 两轮信号都在
+        run: |
+          set -euo pipefail
+          grep -q "Sending SIGTERM to remaining processes" console.log
+          grep -q "Sending SIGKILL to remaining processes" console.log
+          echo "✓ SIGTERM 轮 + SIGKILL 轮都在"
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-console
+          path: |
+            console.log
+            after-reboot.txt

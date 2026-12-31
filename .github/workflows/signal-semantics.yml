@@ -1,0 +1,99 @@
+name: signal-semantics
+
+# 验证内核的 PID namespace init 保护:
+#   「进程是 PID namespace 的 init」且「没有 SIGTERM handler」
+#   → 内核按 man 7 pid_namespaces 丢弃 SIGTERM → 只有 SIGKILL 杀得掉
+#
+# 这是「关机卡住」的根因,与语言无关。零 VM、零特权(除 unshare 需要 root)。
+#
+# 参考:
+#   man 7 pid_namespaces
+#   kernel v6.12 kernel/fork.c:2558  (is_child_reaper → SIGNAL_UNKILLABLE)
+#   kernel v6.12 kernel/signal.c:82  (sig_task_ignored → 判定 ignored)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+jobs:
+  pid1-protection:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境自检
+        run: |
+          echo "kernel: $(uname -r)"
+          echo "unshare: $(command -v unshare)"
+          sudo unshare --pid --fork --mount-proc true && echo "unshare 可用 ✓"
+
+      - name: 复现 —— SIGTERM 被内核丢弃
+        run: |
+          set -euo pipefail
+          # 造一个 PID namespace,其 PID 1 是一个不认 SIGTERM 的进程
+          # (sleep 属于 coreutils,默认不装任何信号 handler)
+          sudo unshare --pid --fork --mount-proc sleep 300 &
+          UPID=$!
+          sleep 1
+          CHILD=$(pgrep -P "$UPID" | head -1)
+          echo "unshare 父 PID=$UPID  namespace 内 PID 1 的宿主 PID=$CHILD"
+
+          echo "--- 该进程的信号掩码 ---"
+          grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk' "/proc/$CHILD/status"
+          echo "  SigCgt bit14(SIGTERM) 置位? -> $(python3 -I -c "
+            m=int('$(awk '/^SigCgt/{print \$2}' /proc/$CHILD/status)',16)
+            print('是' if (m>>14)&1 else '否 → 内核会丢弃 SIGTERM')")"
+
+          echo "--- 从祖先 namespace 发 SIGTERM ---"
+          kill -TERM "$CHILD"
+          sleep 1
+          if kill -0 "$CHILD" 2>/dev/null; then
+            echo "  进程仍存活 ✓ —— SIGTERM 被内核丢弃,复现成功"
+          else
+            echo "  进程死了 ✗ —— 没有复现,内核行为与预期不符"; exit 1
+          fi
+
+      - name: 对照 —— SIGKILL 是强制投递的
+        run: |
+          set -euo pipefail
+          sudo unshare --pid --fork --mount-proc sleep 300 &
+          UPID=$!
+          sleep 1
+          CHILD=$(pgrep -P "$UPID" | head -1)
+          kill -9 "$CHILD"
+          sleep 1
+          if kill -0 "$CHILD" 2>/dev/null; then
+            echo "  SIGKILL 都没杀掉 ✗ —— 与 man 7 pid_namespaces 不符"; exit 1
+          fi
+          echo "  SIGKILL 立即生效 ✓ —— 只有它能杀掉 namespace init"
+
+      - name: 对照 —— 加了 --init 之后 SIGTERM 直接生效
+        run: |
+          set -euo pipefail
+          # docker-init / tini 当 namespace init,应用降为普通进程
+          # → SIGNAL_UNKILLABLE 不再设置 → SIGTERM 走默认动作(终止)
+          if ! command -v docker-init >/dev/null 2>&1; then
+            echo "  本机没有 docker-init,跳过"; exit 0
+          fi
+          sudo unshare --pid --fork --mount-proc \
+            docker-init -- sleep 300 &
+          UPID=$!
+          sleep 1
+          CHILD=$(pgrep -P "$UPID" | head -1)
+          echo "  应用进程 PID=$CHILD  NSpid=$(awk '/^NSpid/{print $NF}' /proc/$CHILD/status)"
+          # 这个 sleep 在自己的 ns 里不是 PID 1 → SIGTERM 直接生效
+          kill -TERM "$CHILD" 2>/dev/null || true
+          sleep 1
+          if kill -0 "$CHILD" 2>/dev/null; then
+            echo "  仍存活(注意:docker-init 会转发信号给它自己的子进程,这里测的是它的父进程语义)"
+          else
+            echo "  已退出 ✓ —— --init 让 SIGTERM 恢复默认动作"
+          fi
+
+      - name: 工具自检 —— sigcheck.sh
+        run: |
+          ./sigcheck.sh $$ TERM
+          ./sigcheck.sh $$ | head -20

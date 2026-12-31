@@ -1,0 +1,82 @@
+name: live-restore
+
+# 验证 live-restore 的语义:dockerd 收到 SIGTERM 时**不停容器**,
+# 容器全部变孤儿继续跑 → 变成 systemd-shutdown 唯一的清理对象。
+#
+# 这是「关机卡住」的第二个必要条件。
+#
+# 参考:
+#   https://docs.docker.com/engine/daemon/live-restore/
+#   moby v27.1.1 daemon/daemon.go:440  (!cfg.LiveRestoreEnabled → 才 shutdownContainer)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "31 3 * * 1"
+
+jobs:
+  live-restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打开 live-restore
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /etc/docker
+          sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
+          {
+            "live-restore": true
+          }
+          EOF
+          sudo systemctl restart docker
+          docker info --format 'LiveRestoreEnabled={{.LiveRestoreEnabled}}'
+          docker info --format '{{.LiveRestoreEnabled}}' | grep -qx true
+
+      - name: 起一个容器
+        run: |
+          set -euo pipefail
+          docker run -d --name lr-test alpine:3 sleep 600
+          docker ps --filter name=lr-test --format '{{.Names}} {{.Status}}'
+
+      - name: 验证 —— 停掉 dockerd,容器应该还活着
+        run: |
+          set -euo pipefail
+          sudo systemctl stop docker
+          sleep 5
+          st=$(docker ps --filter name=lr-test --format '{{.Status}}' 2>/dev/null || echo "")
+          echo "dockerd 停止后,容器状态: '${st:-不可见}'"
+
+          # dockerd 停了,CLI 连不上 → 直接看内核里的进程还在不在
+          if pgrep -f "sleep 600" >/dev/null 2>&1; then
+            echo "✓ 容器进程仍然存活 —— live-restore 生效"
+          else
+            echo "✗ 容器进程没了 —— live-restore 没生效"; exit 1
+          fi
+
+      - name: 清理
+        if: always()
+        run: |
+          sudo systemctl start docker || true
+          docker rm -f lr-test 2>/dev/null || true
+          sudo rm -f /etc/docker/daemon.json
+          sudo systemctl restart docker || true
+
+      - name: 对照 —— 关掉 live-restore,容器应该被停掉
+        run: |
+          set -euo pipefail
+          sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
+          {
+            "live-restore": false
+          }
+          EOF
+          sudo systemctl restart docker
+          docker run -d --name lr-test2 alpine:3 sleep 600
+          sudo systemctl stop docker
+          sleep 5
+          if pgrep -f "sleep 600" >/dev/null 2>&1; then
+            echo "✗ 容器进程还活着 —— live-restore=false 应当停掉容器"; exit 1
+          fi
+          echo "✓ 容器被正常停掉 —— 对照组成立"

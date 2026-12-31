@@ -1,0 +1,87 @@
+name: runtime-matrix
+
+# 横向对比:各运行时作为容器 PID 1 时,关停行为有什么不同。
+#
+# 测法:docker stop --timeout N,看耗时和退出码
+#   exit 143 = SIGTERM 生效,进程优雅退出
+#   exit 137 = 宽限期耗尽后被 SIGKILL 强杀 —— 也就是「关机会卡住」
+#
+# 矩阵维度:
+#   运行时  ×  {不带 --init, 带 --init}  ×  {默认 stop 信号, SIGINT}
+#
+# 覆盖:php(cli-server) / python3 / java(纯 main) / springboot / rust / go
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "53 4 * * 1"
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 跑矩阵
+        run: |
+          set -uo pipefail
+          chmod +x poc/compare.sh
+          STOP_TIMEOUT=5 ./poc/compare.sh 2>&1 | tee matrix.md
+          echo
+          echo "===== matrix.md ====="
+          cat matrix.md
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-matrix
+          path: matrix.md
+
+      - name: 断言 —— php/python/rust 在没有 --init 时会被强杀
+        run: |
+          set -uo pipefail
+          fail=0
+          for rt in php python rust; do
+            # 表格行: | runtime | no | ... | ... | ... | Ns | 137 | ... |
+            line=$(grep -E "^\| $rt \| no \|" matrix.md | head -1 || true)
+            code=$(echo "$line" | awk -F'|' '{print $8}' | tr -d ' ')
+            echo "  $rt (无 --init) exit=$code"
+            [ "$code" = "137" ] || { echo "    ✗ 期望 137(被强杀)"; fail=1; }
+          done
+          exit $fail
+
+      - name: 断言 —— 加了 --init 之后优雅退出
+        run: |
+          set -uo pipefail
+          fail=0
+          for rt in php python java springboot rust go; do
+            line=$(grep -E "^\| $rt \| yes \|" matrix.md | head -1 || true)
+            code=$(echo "$line" | awk -F'|' '{print $8}' | tr -d ' ')
+            echo "  $rt (带 --init) exit=$code"
+            case "$code" in
+              0|143) ;;
+              *) echo "    ✗ 期望 0/143(优雅退出)"; fail=1 ;;
+            esac
+          done
+          exit $fail
+
+      - name: 断言 —— javahook 是另一种失败模式,--init 治不了
+        run: |
+          set -uo pipefail
+          fail=0
+          for init in no yes; do
+            line=$(grep -E "^\| javahook \| $init \|" matrix.md | head -1 || true)
+            code=$(echo "$line" | awk -F'|' '{print $8}' | tr -d ' ')
+            echo "  javahook (--init=$init) exit=$code"
+            if [ "$code" != "137" ]; then
+              echo "    ✗ 期望 137 —— JVM 的 shutdown hook 卡住,信号递送到了但不退出"
+              fail=1
+            fi
+          done
+          echo "  → javahook 无论有没有 --init 都是 137:说明这是「模式②」,"
+          echo "    内核那条规则不适用,--init 也救不了,只能修 hook 本身"
+          exit $fail

@@ -1,0 +1,113 @@
+name: shutdown-criteria
+
+# 把「怎么判断一个容器会不会卡住关机」这个判定标准固化成测试。
+#
+# 判据(与语言无关):
+#   ① 进程是 PID namespace 的 init   → /proc/<pid>/status 的 NSpid 末位 == 1
+#   ② 没有 SIGTERM handler            → SigCgt 的 bit 14 (0x4000) == 0
+#   两条同时成立 → 内核按 man 7 pid_namespaces 丢弃 SIGTERM → 只有 SIGKILL 杀得掉
+#
+# 本 job 用仓库自己的 PoC 镜像验证这个判据:
+#   - 不带 --init → 应用的 PID 1 就是 namespace init → 命中 ①
+#   - 带 --init   → docker-init 当 init,应用降为普通进程 → 不命中 ①
+#
+# 全部用 sigcheck.sh 做判定,不依赖人工看 /proc。
+#
+# 真正的主机级复现(真 reboot + 抓 systemd-shutdown 的 console 输出)在
+# qemu-reboot.yml —— 放在 QEMU guest 中做,结构上碰不到 runner。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "29 4 * * 1"
+
+jobs:
+  criteria:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建 PoC 镜像
+        run: |
+          set -uo pipefail
+          for rt in php python rust go java; do
+            printf '  %-8s ' "$rt"
+            if docker build -q -t "killprobe/$rt" -f "poc/Dockerfile.$rt" poc >/dev/null 2>&1; then
+              echo ok
+            else
+              echo "构建失败"; exit 1
+            fi
+          done
+
+      - name: 判定 —— 不带 --init 时应用就是 namespace init
+        run: |
+          set -uo pipefail
+          fail=0
+          for rt in php python rust go java; do
+            name="crit-$rt-noinit"
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker run -d --name "$name" "killprobe/$rt" >/dev/null 2>&1
+            sleep 2
+
+            nspid=$(docker exec "$name" sh -c 'awk "/^NSpid/{print \$NF}" /proc/1/status' 2>/dev/null | tr -d '\r')
+            hasterm=$(docker exec "$name" sh -c 'awk "/^SigCgt/{print \$2}" /proc/1/status' 2>/dev/null | tr -d '\r')
+            term=$(python3 -I -c "m=int('$hasterm',16);print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
+
+            echo "  $rt (无 --init): NSpid 末位=$nspid  SIGTERM handler=$term"
+            if [ "$nspid" = "1" ]; then
+              echo "    ✓ 是 namespace init"
+              if [ "$term" = "无" ]; then
+                echo "    ✓ 没有 SIGTERM handler → 确诊会卡住关机"
+              else
+                echo "    · 有 handler → 内核会递送信号,不会卡"
+              fi
+            else
+              echo "    ✗ 不是 namespace init(期望 1)"; fail=1
+            fi
+            docker rm -f "$name" >/dev/null 2>&1 || true
+          done
+          exit $fail
+
+      - name: 判定 —— 加了 --init 之后应用不再是 namespace init
+        run: |
+          set -uo pipefail
+          fail=0
+          for rt in php python rust go java; do
+            name="crit-$rt-init"
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker run -d --init --name "$name" "killprobe/$rt" >/dev/null 2>&1
+            sleep 2
+
+            # 有了 --init,PID 1 是 docker-init,应用不是 init 了
+            nspid1=$(docker exec "$name" sh -c 'awk "/^NSpid/{print \$NF}" /proc/1/status' 2>/dev/null | tr -d '\r')
+            appns=$(docker exec "$name" sh -c \
+              'for p in $(ls /proc | grep -E "^[0-9]+$"); do
+                 n=$(awk "/^NSpid/{print \$NF}" /proc/$p/status 2>/dev/null)
+                 c=$(cat /proc/$p/comm 2>/dev/null)
+                 [ "$n" != "1" ] && [ "$c" != "docker-init" ] && echo "$n $c" && break
+               done' 2>/dev/null | tr -d '\r')
+
+            echo "  $rt (带 --init): PID1 NSpid 末位=$nspid1  应用进程=$appns"
+            case "$appns" in
+              *1*) : ;;
+              *) echo "    ✗ 应用仍被当作 namespace init"; fail=1 ;;
+            esac
+            docker rm -f "$name" >/dev/null 2>&1 || true
+          done
+          exit $fail
+
+      - name: 判定 —— php 容器 PID 1 的完整信号画像
+        run: |
+          set -uo pipefail
+          name=crit-php-profile
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          docker run -d --name "$name" killprobe/php >/dev/null 2>&1
+          sleep 2
+          pid=$(docker exec "$name" sh -c 'pgrep -f "php -S" | head -1' 2>/dev/null | tr -d '\r')
+          echo "容器内 php PID=$pid"
+          docker exec "$name" sh -c "grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk' /proc/$pid/status" \
+            || docker exec "$name" sh -c "grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk' /proc/1/status"
+          docker rm -f "$name" >/dev/null 2>&1 || true

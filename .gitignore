@@ -1,0 +1,12 @@
+# CI / PoC 产物
+*.qcow2
+*.img
+seed.img
+disk.qcow2
+console.log
+matrix.md
+sd.log
+stdout.log
+after-reboot.txt
+*.class
+poc/target/

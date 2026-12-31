@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# compare.sh — 各运行时作为容器 PID 1 时的关停行为横向对比
+#
+# 对每个运行时 × {不带 --init / 带 --init} × {SIGTERM / SIGINT}:
+#   1. 起容器,记录容器内 PID 1 的 NSpid 与 SigCgt
+#   2. docker stop --timeout N,测耗时与退出码
+#   3. 判定:143 = 优雅退出(SIGTERM 生效)  137 = 被 SIGKILL 强杀(卡住了)
+#
+# 用法:
+#   ./compare.sh                 # 全部运行时,输出 markdown 表格
+#   ./compare.sh php python      # 只跑指定运行时
+#   SKIP_BUILD=1 ./compare.sh    # 跳过构建,直接用已有镜像
+#
+# 环境变量:
+#   STOP_TIMEOUT  docker stop 的宽限期(秒),默认 5
+#   REGISTRY      镜像名前缀,默认 killprobe
+
+set -uo pipefail
+
+cd "$(dirname "$0")" || exit 1
+
+STOP_TIMEOUT="${STOP_TIMEOUT:-5}"
+REGISTRY="${REGISTRY:-killprobe}"
+
+RUNTIMES=(php python java javahook springboot rust go)
+[ $# -gt 0 ] && RUNTIMES=("$@")
+
+# 每个运行时的附加 stop-signal 变体(用来复现 adminer 镜像的 STOPSIGNAL SIGINT)
+declare -A EXTRA_SIGNAL=(
+    [php]="SIGINT"
+)
+
+hr() { printf '%s\n' "----------------------------------------------------"; }
+
+row() {
+    # $1=runtime $2=init(yes/no) $3=signal $4=handler $5=nspid $6=secs $7=code $8=verdict
+    printf '| %s | %s | %s | %s | %s | %ss | %s | %s |\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8"
+}
+
+# --- 测单个组合 -------------------------------------------------------------
+measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
+    local image="$1" name="$2" useinit="$3" signal="$4"
+    local args=(-d --name "$name")
+    [ "$useinit" = "yes" ] && args+=(--init)
+
+    docker rm -f "$name" >/dev/null 2>&1
+
+    local runargs=("${args[@]}")
+    [ -n "$signal" ] && runargs+=(--stop-signal "$signal")
+
+    if ! docker "${runargs[@]}" "$image" >/dev/null 2>&1; then
+        row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "启动失败"
+        return
+    fi
+
+    # 容器内 PID 1 的信号掩码
+    local nspid handler
+    nspid=$(docker exec "$name" sh -c \
+        'awk "/^NSpid/{print \$NF}" /proc/1/status 2>/dev/null' 2>/dev/null | tr -d '\r')
+    handler=$(docker exec "$name" sh -c \
+        'awk "/^SigCgt/{print \$2}" /proc/1/status 2>/dev/null' 2>/dev/null | tr -d '\r')
+    local has_term="无"
+    if [ -n "$handler" ]; then
+        has_term=$(python3 -I -c "m=int('$handler',16);print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo "?")
+    fi
+
+    # docker stop:测耗时和退出码
+    local start end code secs
+    start=$(date +%s%N)
+    docker stop --timeout "$STOP_TIMEOUT" "$name" >/dev/null 2>&1
+    end=$(date +%s%N)
+    secs=$(( (end - start) / 1000000 ))
+    code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
+
+    local verdict
+    case "$code" in
+        0)   verdict="正常退出" ;;
+        143) verdict="优雅退出 ✓(SIGTERM 生效)" ;;
+        137) verdict="**被 SIGKILL 强杀 ✗(卡住)**" ;;
+        *)   verdict="退出码 $code" ;;
+    esac
+    # 超时被强杀:耗时接近宽限期
+    if [ "$code" = "137" ] && [ "$secs" -ge $((STOP_TIMEOUT * 900)) ]; then
+        verdict="**超时后被 SIGKILL 强杀 ✗**"
+    fi
+
+    row "$RUNTIME" "$useinit" "${signal:-SIGTERM(默认)}" "$has_term" "${nspid:-?}" \
+        "$((secs / 1000)).$((secs % 1000 / 100))" "$code" "$verdict"
+
+    docker rm -f "$name" >/dev/null 2>&1
+}
+
+# --- 主流程 -----------------------------------------------------------------
+echo "构建镜像..."
+if [ -z "${SKIP_BUILD:-}" ]; then
+    for rt in "${RUNTIMES[@]}"; do
+        printf '  %-12s ' "$rt"
+        if docker build -q -t "$REGISTRY/$rt" -f "Dockerfile.$rt" . >/dev/null 2>&1; then
+            echo "ok"
+        else
+            echo "构建失败"
+            exit 1
+        fi
+    done
+fi
+
+echo
+echo "### 各运行时作为容器 PID 1 的关停行为"
+echo
+echo '| 运行时 | --init | stop 信号 | PID1 有 SIGTERM handler | PID1 NSpid 末位 | stop 耗时 | exit code | 判定 |'
+echo '|---|---|---|---|---|---|---|---|'
+
+for rt in "${RUNTIMES[@]}"; do
+    RUNTIME="$rt"
+    image="$REGISTRY/$rt"
+    docker image inspect "$image" >/dev/null 2>&1 || {
+        row "$rt" "?" "?" "?" "?" "?" "?" "镜像不存在"; continue
+    }
+
+    hr
+    measure "$image" "kp-$rt-noinit"  no  ""
+    measure "$image" "kp-$rt-init"    yes ""
+
+    # 附加信号变体(复现 adminer 的 STOPSIGNAL SIGINT)
+    if [ -n "${EXTRA_SIGNAL[$rt]:-}" ]; then
+        measure "$image" "kp-$rt-noinit-sig" no  "${EXTRA_SIGNAL[$rt]}"
+        measure "$image" "kp-$rt-init-sig"   yes "${EXTRA_SIGNAL[$rt]}"
+    fi
+    hr
+done
+
+echo
+echo "读法:"
+echo "  exit 143 = SIGTERM 生效,进程优雅退出"
+echo "  exit 137 = 宽限期耗尽后被 SIGKILL 强杀 —— 也就是「关机会卡住」"
