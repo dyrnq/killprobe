@@ -3,7 +3,7 @@ name: shutdown-criteria
 # 把「怎么判断一个容器会不会卡住关机」这个判定标准固化成测试。
 #
 # 判据(与语言无关):
-#   ① 进程是 PID namespace 的 init   → /proc/<pid>/status 的 NSpid 末位 == 1
+#   ① 进程是 PID namespace 的 init  → /proc/<pid>/status 的 NSpid 末位 == 1
 #   ② 没有 SIGTERM handler            → SigCgt 的 bit 14 (0x4000) == 0
 #   两条同时成立 → 内核按 man 7 pid_namespaces 丢弃 SIGTERM → 只有 SIGKILL 杀得掉
 #
@@ -11,7 +11,7 @@ name: shutdown-criteria
 #   - 不带 --init → 应用的 PID 1 就是 namespace init → 命中 ①
 #   - 带 --init   → docker-init 当 init,应用降为普通进程 → 不命中 ①
 #
-# 全部用 sigcheck.sh 做判定,不依赖人工看 /proc。
+# 全部用 /proc 直接判定,不依赖人工看。
 #
 # 真正的主机级复现(真 reboot + 抓 systemd-shutdown 的 console 输出)在
 # qemu-reboot.yml —— 放在 QEMU guest 中做,结构上碰不到 runner。
@@ -42,7 +42,7 @@ jobs:
             fi
           done
 
-      - name: 判定 —— 不带 --init 时应用就是 namespace init
+      - name: 判定 —— 不带 --init 时应用的 PID 1 就是 namespace init
         run: |
           set -uo pipefail
           fail=0
@@ -52,11 +52,15 @@ jobs:
             docker run -d --name "$name" "killprobe/$rt" >/dev/null 2>&1
             sleep 2
 
-            nspid=$(docker exec "$name" sh -c 'awk "/^NSpid/{print \$NF}" /proc/1/status' 2>/dev/null | tr -d '\r')
-            hasterm=$(docker exec "$name" sh -c 'awk "/^SigCgt/{print \$2}" /proc/1/status' 2>/dev/null | tr -d '\r')
-            term=$(python3 -I -c "m=int('$hasterm',16);print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
+            # ⚠️ 不要去扫「所有非 init 的进程」找应用 —— docker exec 自己会在
+            #    容器里起一个 sh,会被误认成应用。直接看 PID 1 是谁。
+            comm1=$(docker exec "$name" sh -c 'cat /proc/1/comm' 2>/dev/null | tr -d '\r\n')
+            nspid=$(docker exec "$name" sh -c 'awk "/^NSpid/{print \$NF}" /proc/1/status' 2>/dev/null | tr -d '\r\n')
+            hasterm=$(docker exec "$name" sh -c 'awk "/^SigCgt/{print \$2}" /proc/1/status' 2>/dev/null | tr -d '\r\n')
+            term=$(python3 -I -c "m=int('${hasterm:-0}',16);print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
 
-            echo "  $rt (无 --init): NSpid 末位=$nspid  SIGTERM handler=$term"
+            echo "  $rt (无 --init): PID1 comm=$comm1  NSpid 末位=$nspid  SIGTERM handler=$term"
+            [ "$comm1" = "docker-init" ] && { echo "    ✗ PID 1 不该是 docker-init"; fail=1; }
             if [ "$nspid" = "1" ]; then
               echo "    ✓ 是 namespace init"
               if [ "$term" = "无" ]; then
@@ -65,13 +69,13 @@ jobs:
                 echo "    · 有 handler → 内核会递送信号,不会卡"
               fi
             else
-              echo "    ✗ 不是 namespace init(期望 1)"; fail=1
+              echo "    ✗ 不是 namespace init(期望 NSpid 末位=1)"; fail=1
             fi
             docker rm -f "$name" >/dev/null 2>&1 || true
           done
           exit $fail
 
-      - name: 判定 —— 加了 --init 之后应用不再是 namespace init
+      - name: 判定 —— 加了 --init 之后 PID 1 变成 docker-init
         run: |
           set -uo pipefail
           fail=0
@@ -81,20 +85,15 @@ jobs:
             docker run -d --init --name "$name" "killprobe/$rt" >/dev/null 2>&1
             sleep 2
 
-            # 有了 --init,PID 1 是 docker-init,应用不是 init 了
-            nspid1=$(docker exec "$name" sh -c 'awk "/^NSpid/{print \$NF}" /proc/1/status' 2>/dev/null | tr -d '\r')
-            appns=$(docker exec "$name" sh -c \
-              'for p in $(ls /proc | grep -E "^[0-9]+$"); do
-                 n=$(awk "/^NSpid/{print \$NF}" /proc/$p/status 2>/dev/null)
-                 c=$(cat /proc/$p/comm 2>/dev/null)
-                 [ "$n" != "1" ] && [ "$c" != "docker-init" ] && echo "$n $c" && break
-               done' 2>/dev/null | tr -d '\r')
+            comm1=$(docker exec "$name" sh -c 'cat /proc/1/comm' 2>/dev/null | tr -d '\r\n')
+            nspid1=$(docker exec "$name" sh -c 'awk "/^NSpid/{print \$NF}" /proc/1/status' 2>/dev/null | tr -d '\r\n')
 
-            echo "  $rt (带 --init): PID1 NSpid 末位=$nspid1  应用进程=$appns"
-            case "$appns" in
-              *1*) : ;;
-              *) echo "    ✗ 应用仍被当作 namespace init"; fail=1 ;;
-            esac
+            echo "  $rt (带 --init): PID1 comm=$comm1  NSpid 末位=$nspid1"
+            if [ "$comm1" = "docker-init" ]; then
+              echo "    ✓ PID 1 是 docker-init → 应用降为普通进程,不再受 PID-1 保护"
+            else
+              echo "    ✗ PID 1 是 $comm1,期望 docker-init"; fail=1
+            fi
             docker rm -f "$name" >/dev/null 2>&1 || true
           done
           exit $fail
@@ -106,8 +105,10 @@ jobs:
           docker rm -f "$name" >/dev/null 2>&1 || true
           docker run -d --name "$name" killprobe/php >/dev/null 2>&1
           sleep 2
-          pid=$(docker exec "$name" sh -c 'pgrep -f "php -S" | head -1' 2>/dev/null | tr -d '\r')
-          echo "容器内 php PID=$pid"
-          docker exec "$name" sh -c "grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk' /proc/$pid/status" \
-            || docker exec "$name" sh -c "grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk' /proc/1/status"
+          echo "容器内 PID 1:"
+          docker exec "$name" sh -c \
+            'grep -E "^NSpid|^SigCgt|^SigIgn|^SigBlk" /proc/1/status; echo "comm=$(cat /proc/1/comm)"'
+          echo
+          echo "解读:NSpid 末位=1 → 是 namespace init;SigCgt 里没有 INT 之外的信号"
+          echo "      → 尤其没有 TERM(bit 14)→ 内核会丢弃 SIGTERM → 确诊会卡"
           docker rm -f "$name" >/dev/null 2>&1 || true

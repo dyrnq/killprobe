@@ -30,7 +30,7 @@ declare -A EXTRA_SIGNAL=(
     [php]="SIGINT"
 )
 
-hr() { printf '%s\n' "----------------------------------------------------"; }
+hr() { printf '%s\n' ""; }
 
 row() {
     # $1=runtime $2=init(yes/no) $3=signal $4=handler $5=nspid $6=secs $7=code $8=verdict
@@ -48,7 +48,9 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
     local runargs=("${args[@]}")
     [ -n "$signal" ] && runargs+=(--stop-signal "$signal")
 
-    if ! docker "${runargs[@]}" "$image" >/dev/null 2>&1; then
+    local err
+    if ! err=$(docker "${runargs[@]}" "$image" 2>&1 >/dev/null); then
+        echo "  [$RUNTIME/$useinit/${signal:-默认}] docker run 失败: $err"
         row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "启动失败"
         return
     fi

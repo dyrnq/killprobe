@@ -109,10 +109,10 @@ jobs:
           cloud-localds seed.img user-data meta-data
           ls -la seed.img
 
-      - name: Setup QEMU
-        uses: etchdroid/qemu-kvm-action/setup@v1
-        with:
-          video-record: false
+      # ⚠️ 不用 action 自带的 setup 步骤:它的 apt-cache 动作会执行
+      #    `cp /var/cache/apt/archives/*.deb .aptcache`,而 runner 上 qemu 本来
+      #    就装好了 → apt 不会下载任何 deb → glob 空 → cp 报错 → 整个 step 挂掉
+      #    (上游 bug)。上面的步骤已经自己装了 qemu,直接跳过。
 
       - name: Start QEMU
         id: start-qemu
