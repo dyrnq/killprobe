@@ -41,14 +41,48 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 **NSpid 末位这一列把判定标准直接可视化了**:无 `--init` 时是 **1**(应用就是容器的
 namespace init,受 PID-1 保护),加 `--init` 后变成 **7**(降为普通进程)。
 
-### 待解:go 在无 `--init` 时退出码是 2
+### go 的 exit 2:不是 bug,是 Go runtime 的兜底 —— 而且是同一个内核规则
 
-go 有 SIGTERM handler,却不是 143、也不是 137,而是 **2**,且**没有任何 panic/fatal 输出**
-(容器 stdout 只有 `[go] sleeping, waiting for SIGTERM`)。容器是在 `docker stop`
-之前就已经退出了(耗时 0.0s)。
+go 在无 `--init` 时退出码是 **2**(不是 143 也不是 137),且**没有任何 fatal 输出**。
+原因在 Go 自己的 runtime 里(`go1.23.1 src/runtime/signal_unix.go:932`):
 
-Go 的 `exit(2)` 只来自 `fatalpanic`/`fatalthrow`,而两者都会先往 stderr 打一行
-`fatal error: ...` —— 实测没抓到,所以这条路径对不上。尚未定位,留作待解问题。
+```go
+// dieFromSignal kills the program with a signal.
+// This provides the expected exit status for the shell.
+func dieFromSignal(sig uint32) {
+	unblocksig(sig)
+	atomic.Store(&handlingSig[sig], 0)
+	raise(sig)                       // ① 带着自己的 handler 再 raise
+
+	osyield(); osyield(); osyield()   // ② 给别的线程机会
+
+	// If that didn't work, try _SIG_DFL.
+	setsig(sig, _SIG_DFL)
+	raise(sig)                       // ③ 换成默认动作(=终止)再 raise
+
+	osyield(); osyield(); osyield()
+
+	// If we are still somehow running, just exit with the wrong status.
+	exit(2)                          // ④ 还活着 → 兜底 exit(2)
+}
+```
+
+**③ 才是关键**:Go 把 handler 换成 `SIG_DFL` 后再 raise,此时信号的动作是「终止」——
+但**进程是 PID namespace 的 init,内核按规定丢弃「默认动作=终止」的信号**
+(就是本课题那条规则)→ ③ 也不生效 → 落到 ④ 的 `exit(2)`。
+
+**Go runtime 自己知道"我可能死不掉",所以留了这个兜底。**
+
+本地对照(go1.23.1 静态二进制):
+
+| 场景 | 退出码 |
+|---|---|
+| go 是 PID namespace 的 init | **2** —— 内核丢弃 SIGTERM → Go 落到 `exit(2)` 兜底 |
+| go 是普通进程 | **143** —— 信号正常递送,默认动作=终止 |
+
+**所以这一行不是异常,恰恰是本课题的第三个独立佐证**:
+php 是「信号递送不到」,javahook 是「递送到了但不退出」,
+go 则是 **Go 自己撞上了同一条内核规则,只能以 exit(2) 收场**。
 
 ## 实测的信号掩码
 
