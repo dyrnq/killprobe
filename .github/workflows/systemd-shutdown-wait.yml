@@ -35,7 +35,8 @@ jobs:
           set -uo pipefail
           for rt in php python rust go java; do
             printf '  %-8s ' "$rt"
-            if docker build -q -t "killprobe/$rt" -f "poc/Dockerfile.$rt" poc >/dev/null 2>&1; then
+            # 每个变种一个独立目录:构建上下文 = 该变种目录
+            if docker build -q -t "killprobe/$rt" -f "poc/$rt/Dockerfile" "poc/$rt" >/dev/null 2>&1; then
               echo ok
             else
               echo "构建失败"; exit 1
