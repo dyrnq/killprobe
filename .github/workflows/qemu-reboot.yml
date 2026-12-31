@@ -42,11 +42,25 @@ jobs:
 
       - name: Enable KVM permissions
         run: |
+          set -uo pipefail
+          # 两条路都走:udev 规则(持久)+ 直接改权限(立刻生效)
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          [ -w /dev/kvm ] && echo "KVM is ready"
+          sudo udevadm trigger --name-match=kvm || true
+
+          if [ ! -e /dev/kvm ]; then
+            echo "警告:本 runner 没有 /dev/kvm(嵌套虚拟化不可用),QEMU 会退化成 TCG 模拟"
+          else
+            sudo chown root:kvm /dev/kvm 2>/dev/null || true
+            sudo chmod 660 /dev/kvm 2>/dev/null || true
+            sudo usermod -aG kvm "$USER" 2>/dev/null || true
+            if sudo test -w /dev/kvm; then
+              echo "KVM is ready ✓"
+            else
+              echo "警告:/dev/kvm 仍不可写 —— QEMU 会退化成 TCG 模拟(慢,但能跑)"
+            fi
+          fi
 
       - name: Install QEMU + cloud-init tools
         run: |

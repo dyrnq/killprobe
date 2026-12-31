@@ -32,25 +32,35 @@ jobs:
 
       - name: 复现 —— SIGTERM 被内核丢弃
         run: |
-          set -euo pipefail
+          set -uo pipefail
           # 造一个 PID namespace,其 PID 1 是一个不认 SIGTERM 的进程
           # (sleep 属于 coreutils,默认不装任何信号 handler)
           sudo unshare --pid --fork --mount-proc sleep 300 &
-          UPID=$!
           sleep 1
-          CHILD=$(pgrep -P "$UPID" | head -1)
-          echo "unshare 父 PID=$UPID  namespace 内 PID 1 的宿主 PID=$CHILD"
+
+          # ⚠️ 不能用 pgrep -P:$! —— 因为链是 shell → sudo → unshare → sleep,
+          #    $! 是 sudo 的 PID,pgrep -P 拿到的是 unshare(它在宿主 namespace 里,
+          #    NSpid 只有一个数字)。要按 NSpid 末位 == 1 去找 namespace init。
+          CHILD=""
+          for p in $(pgrep -x sleep); do
+            if [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ]; then
+              CHILD="$p"; break
+            fi
+          done
+          [ -n "$CHILD" ] || { echo "没找到 namespace init"; exit 1; }
+          echo "namespace 内 PID 1 的宿主 PID=$CHILD"
 
           echo "--- 该进程的信号掩码 ---"
           grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk' "/proc/$CHILD/status"
           echo "  SigCgt bit14(SIGTERM) 置位? -> $(python3 -I -c "
-            m=int('$(awk '/^SigCgt/{print \$2}' /proc/$CHILD/status)',16)
+            m=int('$(awk '/^SigCgt/{print $2}' /proc/$CHILD/status)',16)
             print('是' if (m>>14)&1 else '否 → 内核会丢弃 SIGTERM')")"
 
           echo "--- 从祖先 namespace 发 SIGTERM ---"
-          kill -TERM "$CHILD"
+          # 进程属 root(我们用 sudo unshare 起的),普通用户 kill 会被拒
+          sudo kill -TERM "$CHILD"
           sleep 1
-          if kill -0 "$CHILD" 2>/dev/null; then
+          if sudo kill -0 "$CHILD" 2>/dev/null; then
             echo "  进程仍存活 ✓ —— SIGTERM 被内核丢弃,复现成功"
           else
             echo "  进程死了 ✗ —— 没有复现,内核行为与预期不符"; exit 1
@@ -58,39 +68,59 @@ jobs:
 
       - name: 对照 —— SIGKILL 是强制投递的
         run: |
-          set -euo pipefail
-          sudo unshare --pid --fork --mount-proc sleep 300 &
-          UPID=$!
+          set -uo pipefail
+          sudo unshare --pid --fork --mount-proc sleep 301 &
           sleep 1
-          CHILD=$(pgrep -P "$UPID" | head -1)
-          kill -9 "$CHILD"
+          CHILD=""
+          for p in $(pgrep -x sleep); do
+            if [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ]; then
+              CHILD="$p"; break
+            fi
+          done
+          [ -n "$CHILD" ] || { echo "没找到"; exit 1; }
+          sudo kill -9 "$CHILD"
           sleep 1
-          if kill -0 "$CHILD" 2>/dev/null; then
+          if sudo kill -0 "$CHILD" 2>/dev/null; then
             echo "  SIGKILL 都没杀掉 ✗ —— 与 man 7 pid_namespaces 不符"; exit 1
           fi
           echo "  SIGKILL 立即生效 ✓ —— 只有它能杀掉 namespace init"
 
-      - name: 对照 —— 加了 --init 之后 SIGTERM 直接生效
+      - name: 对照 —— 加了 --init 之后应用不再是 namespace init
         run: |
-          set -euo pipefail
+          set -uo pipefail
           # docker-init / tini 当 namespace init,应用降为普通进程
-          # → SIGNAL_UNKILLABLE 不再设置 → SIGTERM 走默认动作(终止)
           if ! command -v docker-init >/dev/null 2>&1; then
             echo "  本机没有 docker-init,跳过"; exit 0
           fi
           sudo unshare --pid --fork --mount-proc \
-            docker-init -- sleep 300 &
-          UPID=$!
+            docker-init -- sleep 302 &
           sleep 1
-          CHILD=$(pgrep -P "$UPID" | head -1)
-          echo "  应用进程 PID=$CHILD  NSpid=$(awk '/^NSpid/{print $NF}' /proc/$CHILD/status)"
-          # 这个 sleep 在自己的 ns 里不是 PID 1 → SIGTERM 直接生效
-          kill -TERM "$CHILD" 2>/dev/null || true
+
+          # namespace 的 PID 1 现在是 docker-init
+          INIT=""
+          for p in $(pgrep -x docker-init); do
+            if [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ]; then
+              INIT="$p"; break
+            fi
+          done
+          [ -n "$INIT" ] || { echo "  没找到 docker-init 作为 init"; exit 1; }
+          echo "  namespace init 现在是 docker-init (PID $INIT)"
+
+          # 应用进程:NSpid 末位 != 1
+          APP=""
+          for p in $(pgrep -x sleep); do
+            n=$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)
+            [ -n "$n" ] && [ "$n" != "1" ] && { APP="$p"; break; }
+          done
+          [ -n "$APP" ] || { echo "  没找到应用进程"; exit 1; }
+          echo "  应用进程 PID=$APP  NSpid 末位=$(awk '/^NSpid/{print $NF}' /proc/$APP/status)"
+
+          sudo kill -TERM "$APP" 2>/dev/null || true
           sleep 1
-          if kill -0 "$CHILD" 2>/dev/null; then
-            echo "  仍存活(注意:docker-init 会转发信号给它自己的子进程,这里测的是它的父进程语义)"
+          if sudo kill -0 "$APP" 2>/dev/null; then
+            echo "  仍存活(注:docker-init 会把信号转发给自己的子进程,这里测的是它的转发语义)"
           else
-            echo "  已退出 ✓ —— --init 让 SIGTERM 恢复默认动作"
+            echo "  已退出 ✓ —— 应用不再是 namespace init,SIGTERM 恢复默认动作"
           fi
 
       - name: 工具自检 —— sigcheck.sh
