@@ -61,7 +61,21 @@ docker stop ──► SIGTERM ──► 等 N 秒 ──► SIGKILL
 内核定了一条规矩(`man 7 pid_namespaces`):
 
 > 祖先 namespace 只能把「init 已建立 handler」的信号投递给子 namespace 的 init;
-> 默认动作=终止的信号(如 SIGTERM)会被**丢弃**。只有 SIGKILL / SIGSTOP 是强制投递的。
+> 默认动作=终止的信号会被**丢弃**。只有 SIGKILL / SIGSTOP 是强制投递的。
+
+⚠️ 注意这条规矩**不是只针对 SIGTERM** —— 默认动作=终止的信号有**一整类**
+(SIGTERM / SIGHUP / SIGQUIT / SIGUSR1 …),全都一样被丢。实测:
+
+| 运行时 | 无 `--init` 时 SIGTERM | SIGINT | SIGHUP | SIGQUIT |
+|---|---|---|---|---|
+| php | **137 卡** | 0 优雅 | **137 卡** | **137 卡** |
+| python | **137 卡** | 130 | **137 卡** | **137 卡** |
+| rust | **137 卡** | **137 卡** | **137 卡** | **137 卡** |
+| java | 143 | 130 | 129 | **137 卡** ← JVM 没装 QUIT handler |
+
+→ **「把容器的 STOPSIGNAL 换成 SIGHUP 来绕过」行不通**,一样卡。
+唯一有效的方向是**给程序装那个信号的 handler**,或者加 `--init`。
+详见 [docs/matrix.md](docs/matrix.md#信号维度内核丢的不是sigterm是一整类信号)。
 
 于是当一个进程同时满足:
 
@@ -209,6 +223,8 @@ PID 1     TERM (信号 15): BLOCKED  → 信号挂起,不递送
 | [`systemd-shutdown-wait.yml`](.github/workflows/systemd-shutdown-wait.yml) | 把「会不会卡」的判定标准固化成测试 | 否 | 几分钟 |
 | [`live-restore.yml`](.github/workflows/live-restore.yml) | `live-restore` 让容器活过 `docker.service` 的停止 | 否 | 1 分钟 |
 | [`runtime-matrix.yml`](.github/workflows/runtime-matrix.yml) | 六个运行时的横向对比矩阵 | 否 | 十几分钟 |
+| [`signal-sweep.yml`](.github/workflows/signal-sweep.yml) | 信号 × 停止方式 全组合 | 否 | 几分钟 |
+| [`systemd-services.yml`](.github/workflows/systemd-services.yml) | **systemd 服务维度**(KillMode / TimeoutStopSec / ExecStop) | 否 | 1 分钟 |
 | [`qemu-reboot.yml`](.github/workflows/qemu-reboot.yml) | **全套组合**(真 reboot,208 秒那种) | **是** | 几十分钟 |
 
 前四个都在 `ubuntu-latest` 上原生可跑,零 VM。⑤ 用 QEMU + KVM 起一台最小 Debian,
@@ -320,4 +336,6 @@ cd poc && ./compare.sh          # 全部运行时
 | `systemd-shutdown-wait.yml` | 把判定标准固化成测试(用仓库自己的镜像) | 否 |
 | `live-restore.yml` | live-restore 让容器活过 `docker.service` 的停止 | 否 |
 | `runtime-matrix.yml` | 六个运行时的横向对比矩阵 | 否 |
+| `signal-sweep.yml` | 信号 × 停止方式 全组合 | 否 |
+| `systemd-services.yml` | **systemd 服务维度**(KillMode / TimeoutStopSec / ExecStop) | 否 |
 | `qemu-reboot.yml` | **QEMU guest 里完整复现主机重启卡顿 + 抓 console 日志** | 是 |

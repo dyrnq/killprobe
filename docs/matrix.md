@@ -127,6 +127,61 @@ go 则是 **Go 自己撞上了同一条内核规则,只能以 exit(2) 收场**�
 | **python3 (默认)** | `0x0000000000000002` | INT |
 | **bash** | `0x000000004b813efb` | INT, ILL, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, CHLD, WINCH(**无 TERM**) |
 
+## 信号维度:内核丢的不是「SIGTERM」,是**一整类**信号
+
+> `signal-sweep.yml` 实测(`docker stop --signal=X --timeout 5`,artifact `signal-sweep`),
+> 2026-12-31。
+
+| 运行时 | --init | SIGTERM | SIGINT | SIGHUP | SIGQUIT |
+|---|---|---|---|---|---|
+| **php(cli-server)** | no | **137 卡** | 0 | **137 卡** | **137 卡** |
+| **php(cli-server)** | yes | 143 | 0 | 129 | 131 |
+| **python3(默认)** | no | **137 卡** | 130 | **137 卡** | **137 卡** |
+| **python3(默认)** | yes | 143 | 130 | 129 | 131 |
+| **rust** | no | **137 卡** | **137 卡** | **137 卡** | **137 卡** |
+| **rust** | yes | 143 | 130 | 129 | 131 |
+| **java(纯 main)** | no | 143 | 130 | 129 | **137 卡** |
+| **java(纯 main)** | yes | 143 | 130 | 129 | **137 卡** |
+
+**这张表把结论从「SIGTERM」推广开了:**
+
+内核对 PID namespace init 的限制是「**只有它显式装了 handler 的信号才递送**」,
+而**默认动作=终止的信号有一整类**:SIGTERM、SIGHUP、SIGQUIT、SIGUSR1…
+这些全都会被丢弃,不只是 SIGTERM。
+
+于是:
+
+| 观察 | 解释 |
+|---|---|
+| php 无 `--init`:TERM/HUP/QUIT 全卡,只有 INT 逃出 | php cli-server 只装了 `SIGINT` 和 `SIGPIPE` handler |
+| python 无 `--init`:同上 | Python 默认只装 `SIGINT`(转 KeyboardInterrupt) |
+| rust 无 `--init`:**四个全卡** | Rust std 一个 handler 都不装 |
+| **java 无 `--init`:只有 SIGQUIT 卡** | **JVM 装了 TERM/INT/HUP,但没装 QUIT** → 同一个 JVM,换个信号就卡 |
+
+### 实务上的结论
+
+**「把容器的 STOPSIGNAL 从 SIGTERM 换成 SIGHUP 来绕过」是行不通的** —— SIGHUP 的默认动作
+同样是终止,同样被内核丢。实测 php 在 SIGHUP 下一样卡满宽限期。
+
+真正有效的只有两条:
+
+1. **给程序装那个信号的 handler**(本质就是「让程序认这个信号」)
+2. **加 `--init`** —— 实测全部变体、全部信号都秒退(78~96ms)
+
+**加了 `--init` 之后**,退出码就是标准的 `128+信号号` 了:
+SIGHUP→129、SIGQUIT→131、SIGINT→130、SIGTERM→143 —— 干净利落。
+
+### 停止方式的对比
+
+| 方式 | 耗时 | exit | 说明 |
+|---|---|---|---|
+| `docker stop --signal=X --timeout 5` | 见上表 | 见上表 | 先信号,等宽限期,再强杀 |
+| `docker kill` | **~80ms** | **137** | 直接 SIGKILL,不等宽限期 |
+| `docker rm -f` | ~85ms | (已删除) | 强杀 + 删除 |
+
+`docker kill` / `rm -f` **永远秒退** —— 因为 SIGKILL 是唯一对 namespace init
+**强制投递**的信号(内核豁免 PID-1 保护)。代价是没有任何优雅关闭的机会。
+
 ## 结论
 
 **1. 决定会不会卡住关机的是「有没有 SIGTERM handler」,不是「会不会优雅关闭」。**

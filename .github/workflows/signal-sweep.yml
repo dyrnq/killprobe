@@ -43,23 +43,43 @@ jobs:
             sweep.md
             sweep.tsv
 
-      - name: 断言 —— 无 handler 的变体只有 SIGTERM 会卡住
+      - name: 断言 —— 卡不卡取决于「该信号有没有被程序装 handler」
         run: |
           set -uo pipefail
           fail=0
+          # 预期(无 --init, docker stop --signal=X):
+          #   卡 = 该信号默认动作=终止 **且** 程序没为它装 handler → 内核丢弃 → 137
+          #   不卡 = 程序为它装了 handler → 信号递送得到 → 进程正常结束
+          # 用 "卡"/"-" 表示。
+          #   php     装了 SIGINT handler(JVM 之外 php cli-server 只装 INT 和 PIPE)
+          #   python  装了 SIGINT handler(默认转 KeyboardInterrupt)
+          #   rust    一个 handler 都不装
+          #   java    JVM 装了 TERM/INT/HUP,但**没装 QUIT** → SIGQUIT 照样卡
+          declare -A EXPECT=(
+            [php]="卡 - 卡 卡"
+            [python]="卡 - 卡 卡"
+            [rust]="卡 卡 卡 卡"
+            [java]="- - - 卡"
+          )
           # sweep.tsv: 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时 <TAB> exit
-          for rt in php python rust; do
+          for rt in php python rust java; do
+            i=0
             for sig in SIGTERM SIGINT SIGHUP SIGQUIT; do
+              i=$((i+1))
+              want=$(echo ${EXPECT[$rt]} | cut -d' ' -f$i)
               code=$(awk -F'\t' -v r="$rt" -v s="$sig" \
                 '$1==r && $2=="no" && $3=="stop" && $4==s {print $6; exit}' sweep.tsv)
-              echo "  $rt (无 --init, $sig) exit=$code"
-              if [ "$sig" = "SIGTERM" ]; then
-                [ "$code" = "137" ] || { echo "    ✗ 期望 137(信号递送不到,卡住)"; fail=1; }
-              else
-                [ "$code" != "137" ] || { echo "    ✗ 不该卡 —— 这个信号默认动作=终止"; fail=1; }
-              fi
+              got="不卡"
+              [ "$code" = "137" ] && got="卡"
+              echo "  $rt (无 --init, $sig) exit=$code → $got   (预期 $want)"
+              [ "$got" = "$want" ] || { echo "    ✗ 预期 $want"; fail=1; }
             done
           done
+          echo
+          echo "  → 内核丢的不是「SIGTERM」,而是「所有默认动作=终止的信号」"
+          echo "    (SIGTERM/SIGHUP/SIGQUIT …)—— 除非程序为那个信号显式装了 handler。"
+          echo "    所以「把 STOPSIGNAL 换成 SIGHUP 来绕过」是行不通的;"
+          echo "    唯一有效的方向是给程序装 handler,或者加 --init。"
           exit $fail
 
       - name: 断言 —— 加了 --init 之后谁都不卡
