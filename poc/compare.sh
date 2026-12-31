@@ -2,7 +2,7 @@
 # compare.sh — 各运行时作为容器 PID 1 时的关停行为横向对比
 #
 # 对每个运行时 × {不带 --init / 带 --init} × {SIGTERM / SIGINT}:
-#   1. 起容器,记录容器内 PID 1 的 NSpid 与 SigCgt
+#   1. 起容器,读**应用进程**的 NSpid 与 SigCgt
 #   2. docker stop --timeout N,测耗时与退出码
 #   3. 判定:143 = 优雅退出(SIGTERM 生效)  137 = 被 SIGKILL 强杀(卡住了)
 #
@@ -30,6 +30,17 @@ declare -A EXTRA_SIGNAL=(
     [php]="SIGINT"
 )
 
+# 应用进程在容器里的 comm(用来把它从 docker-init 和 exec 的 sh 里区分出来)
+declare -A APP_COMM=(
+    [php]="php"
+    [python]="python3"
+    [java]="java"
+    [javahook]="java"
+    [springboot]="java"
+    [rust]="sleep"
+    [go]="sleep"
+)
+
 hr() { printf '%s\n' ""; }
 
 row() {
@@ -48,25 +59,36 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
     local runargs=("${args[@]}")
     [ -n "$signal" ] && runargs+=(--stop-signal "$signal")
 
-    local err
     # ⚠️ 别漏了 run 子命令 —— 漏了会把 -d 传给 docker 根命令:
     #    "unknown shorthand flag: 'd' in -d"
+    local err
     if ! err=$(docker run "${runargs[@]}" "$image" 2>&1 >/dev/null); then
         echo "  [$RUNTIME/$useinit/${signal:-默认}] docker run 失败: $err"
         row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "启动失败"
         return
     fi
 
-    # 容器内 PID 1 的信号掩码
-    local nspid handler
-    nspid=$(docker exec "$name" sh -c \
-        'awk "/^NSpid/{print \$NF}" /proc/1/status 2>/dev/null' 2>/dev/null | tr -d '\r')
-    handler=$(docker exec "$name" sh -c \
-        'awk "/^SigCgt/{print \$2}" /proc/1/status 2>/dev/null' 2>/dev/null | tr -d '\r')
-    local has_term="无"
-    if [ -n "$handler" ]; then
-        has_term=$(python3 -I -c "m=int('$handler',16);print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo "?")
-    fi
+    sleep 2
+
+    # 读应用进程的 NSpid 与 SigCgt —— 全部在**容器内**读:
+    #   - SigCgt 与 namespace 无关,容器内读和宿主机读一样
+    #   - 容器自己的 /proc 是按容器 pid ns 挂载的,NSpid 末位正好是
+    #     「应用在容器 ns 里的 PID」→ 无 --init 时 =1,加 --init 时 !=1
+    # ⚠️ 不能扫「所有非 init 的进程」——docker exec 自己会起一个 sh,
+    #    会被误认成应用。这里按 comm 精确匹配。
+    local want="${APP_COMM[$RUNTIME]:-}" info nspid handler has_term
+    info=$(docker exec "$name" sh -c "
+      for p in /proc/[0-9]*; do
+        [ \"\$(cat \$p/comm 2>/dev/null)\" = '$want' ] || continue
+        awk '/^NSpid/{print \$NF}' \$p/status
+        awk '/^SigCgt/{print \$2}' \$p/status
+        break
+      done" 2>/dev/null | tr -d '\r')
+    nspid=$(echo "$info" | sed -n 1p)
+    handler=$(echo "$info" | sed -n 2p)
+    has_term=$(python3 -I -c "
+m=int('${handler:-0}',16)
+print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
 
     # docker stop:测耗时和退出码
     local start end code secs
@@ -81,15 +103,24 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
         0)   verdict="正常退出" ;;
         143) verdict="优雅退出 ✓(SIGTERM 生效)" ;;
         137) verdict="**被 SIGKILL 强杀 ✗(卡住)**" ;;
-        *)   verdict="退出码 $code" ;;
+        *)   verdict="**异常退出码 $code**" ;;
     esac
-    # 超时被强杀:耗时接近宽限期
     if [ "$code" = "137" ] && [ "$secs" -ge $((STOP_TIMEOUT * 900)) ]; then
         verdict="**超时后被 SIGKILL 强杀 ✗**"
     fi
 
     row "$RUNTIME" "$useinit" "${signal:-SIGTERM(默认)}" "$has_term" "${nspid:-?}" \
         "$((secs / 1000)).$((secs % 1000 / 100))" "$code" "$verdict"
+
+    # 异常退出码时把容器日志打出来(panic 之类)
+    case "$code" in
+        0|143|137) ;;
+        *)
+            echo "  ---- 容器 stdout/stderr ----"
+            docker logs "$name" 2>&1 | sed 's/^/    /' | head -25
+            echo "  -------------------------"
+            ;;
+    esac
 
     docker rm -f "$name" >/dev/null 2>&1
 }
@@ -111,7 +142,7 @@ fi
 echo
 echo "### 各运行时作为容器 PID 1 的关停行为"
 echo
-echo '| 运行时 | --init | stop 信号 | PID1 有 SIGTERM handler | PID1 NSpid 末位 | stop 耗时 | exit code | 判定 |'
+echo '| 运行时 | --init | stop 信号 | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit code | 判定 |'
 echo '|---|---|---|---|---|---|---|---|'
 
 for rt in "${RUNTIMES[@]}"; do
@@ -130,10 +161,12 @@ for rt in "${RUNTIMES[@]}"; do
         measure "$image" "kp-$rt-noinit-sig" no  "${EXTRA_SIGNAL[$rt]}"
         measure "$image" "kp-$rt-init-sig"   yes "${EXTRA_SIGNAL[$rt]}"
     fi
-    hr
 done
 
 echo
 echo "读法:"
 echo "  exit 143 = SIGTERM 生效,进程优雅退出"
 echo "  exit 137 = 宽限期耗尽后被 SIGKILL 强杀 —— 也就是「关机会卡住」"
+echo
+echo "  应用 NSpid 末位:1 = 应用就是容器的 namespace init(受 PID-1 保护)"
+echo "                  ≠1 = 有别的进程当 init(比如 docker-init),应用是普通进程"
