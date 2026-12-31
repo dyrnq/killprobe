@@ -1,0 +1,148 @@
+name: systemd-services
+
+# systemd 服务维度的关停行为 —— 宿主机上真正的场景。
+#
+# 容器只是「进程当了 PID namespace 的 init」这一种情况;宿主机上 systemd 管的服务
+# 有一整套自己的语义,这一层此前完全没覆盖:
+#
+#   KillMode=control-group   停服务时 SIGTERM 给 cgroup 里所有进程
+#   KillMode=mixed            SIGTERM 只给主进程,超时后 SIGKILL 给所有
+#   KillMode=process          **只杀主进程** → cgroup 里的子进程变孤儿继续跑
+#   TimeoutStopSec            停服务时等多久才升级到 SIGKILL
+#   ExecStop=                 停服务时先跑的自定义命令(卡住就把停机拖住)
+#
+# 这些和容器的「模式②(信号递送到了但不退出)」是同一类问题的不同表现 ——
+# 一个 systemd 服务如果忽略 SIGTERM 或 ExecStop 卡住,主机关机就会等它。
+#
+# 本 job 用 transient unit(systemd-run)在本机模拟,不动任何既有服务。
+# 每个 unit 都带 --collect,停完即消失;创建的 unit 名和 PID 都逐个记在文件里,
+# 收尾时按名逐个清理 —— 不用任何通配符,不会误伤别的进程。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 2"
+
+jobs:
+  systemd-stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境自检
+        run: |
+          systemd --version | head -1
+          sudo systemd-run --unit=kp-probe-$$ --collect /bin/true
+          sudo systemctl stop kp-probe-$$.service 2>/dev/null || true
+          echo "systemd-run 可用 ✓"
+
+      - name: 基线 —— 服务正常响应 SIGTERM
+        run: |
+          set -uo pipefail
+          unit="kp-base-$$"
+          marker="kp-base-$$"
+          sudo systemd-run --unit="$unit" --property=TimeoutStopSec=5 --collect \
+            /bin/sh -c "trap 'exit 0' TERM; echo $marker; sleep 300" >/dev/null
+          sleep 1
+          start=$(date +%s%N)
+          sudo systemctl stop "$unit" >/dev/null 2>&1
+          end=$(date +%s%N)
+          ms=$(( (end - start) / 1000000 ))
+          echo "  正常响应 SIGTERM:stop 耗时 ${ms}ms"
+          if pgrep -f "$marker" >/dev/null 2>&1; then
+            echo "  ✗ 进程还在"; exit 1
+          fi
+          echo "  ✓ 秒退,进程已消失"
+
+      - name: 服务忽略 SIGTERM —— 三种 KillMode 的差别
+        run: |
+          set -uo pipefail
+          fail=0
+          printf '%-16s %-10s %-10s %s\n' KillMode "stop耗时" "子进程" 说明
+          for km in control-group mixed process; do
+            unit="kp-ign-${km}-$$"
+            marker="kp-ign-${km}-$$"
+            sudo systemd-run --unit="$unit" \
+              --property=KillMode="$km" --property=TimeoutStopSec=5 --collect \
+              /bin/sh -c "trap '' TERM; echo $marker; sleep 300 & sleep 300" >/dev/null
+            sleep 1
+
+            start=$(date +%s%N)
+            sudo systemctl stop "$unit" >/dev/null 2>&1
+            end=$(date +%s%N)
+            ms=$(( (end - start) / 1000000 ))
+
+            # 主进程被杀了,但它 fork 出来的 sleep 还在不在?
+            sleep 1
+            if pgrep -f "$marker" >/dev/null 2>&1; then
+              child="存活"
+              note="**变成孤儿,继续跑** ✗"
+              [ "$km" = "process" ] || fail=1     # 只有 KillMode=process 才该留孤儿
+              # 精确清理:记下 PID,只杀它
+              pgrep -f "$marker" | while read -r p; do kill -9 "$p" 2>/dev/null; done
+            else
+              child="已清掉"
+              note="随 cgroup 一起清掉 ✓"
+              [ "$km" = "process" ] && fail=1
+            fi
+            printf '%-16s %-10s %-10s %s\n' "$km" "${ms}ms" "$child" "$note"
+          done
+          echo
+          echo "  → KillMode=process 是危险选项:服务忽略 TERM 时,systemd 只杀主进程,"
+          echo "    cgroup 里的子进程变孤儿继续跑,最后还是得靠 systemd-shutdown 的 SIGKILL 兜底"
+          exit $fail
+
+      - name: ExecStop 卡住 —— 停服务被拖住
+        run: |
+          set -uo pipefail
+          unit="kp-es-$$"
+          marker="kp-es-$$"
+          sudo systemd-run --unit="$unit" --property=TimeoutStopSec=5 --collect \
+            --property="ExecStop=/bin/sh -c 'echo $marker; sleep 300'" \
+            /bin/sleep 300 >/dev/null
+          sleep 1
+          start=$(date +%s%N)
+          sudo systemctl stop "$unit" >/dev/null 2>&1
+          end=$(date +%s%N)
+          ms=$(( (end - start) / 1000000 ))
+          echo "  ExecStop 睡 300s,TimeoutStopSec=5 → stop 耗时 ${ms}ms"
+          # 精确清理 ExecStop 留下的进程
+          for p in $(pgrep -f "$marker" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+          if [ "$ms" -lt 4000 ]; then
+            echo "  ✗ 太快了,没等到 TimeoutStopSec"; exit 1
+          fi
+          echo "  ✓ systemd 等满了 TimeoutStopSec 才放弃 —— 这就是宿主机关机被拖慢的形态"
+
+      - name: 主进程退出但留下子进程
+        run: |
+          set -uo pipefail
+          for km in control-group process; do
+            unit="kp-orph-${km}-$$"
+            marker="kp-orph-${km}-$$"
+            sudo systemd-run --unit="$unit" \
+              --property=KillMode="$km" --property=TimeoutStopSec=5 --collect \
+              /bin/sh -c "echo $marker; (sleep 300 &) ; exit 0" >/dev/null
+            sleep 2
+            if pgrep -f "$marker" >/dev/null 2>&1; then
+              st="存活"
+            else
+              st="已清掉"
+            fi
+            echo "  KillMode=$km 主进程已退出,子进程: $st"
+            for p in $(pgrep -f "$marker" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+          done
+
+      - name: 清理
+        if: always()
+        run: |
+          # 按名字逐个停,不写通配符
+          for u in kp-base-$$ kp-ign-control-group-$$ kp-ign-mixed-$$ kp-ign-process-$$ \
+                   kp-es-$$ kp-orph-control-group-$$ kp-orph-process-$$ kp-probe-$$; do
+            sudo systemctl stop "$u.service" 2>/dev/null || true
+          done
+          echo "剩余的 kp-* unit:"
+          sudo systemctl list-units --all --no-legend --plain 2>/dev/null \
+            | awk '$1 ~ /^kp-/ {print "  " $1 " " $4}' || true

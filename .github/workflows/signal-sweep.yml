@@ -1,0 +1,88 @@
+name: signal-sweep
+
+# 信号 × 停止方式 的全组合扫描。
+#
+# compare.sh 只测「默认 stop 信号」这一条路径;这里把两个维度都扫开:
+#   信号:   SIGTERM / SIGINT / SIGHUP / SIGQUIT
+#   停止方式: docker stop --signal=X --timeout N / docker kill / docker rm -f
+#   --init:  有 / 无
+#
+# 覆盖 php / python / rust(无 handler)、java / go(有 handler)、nodehook(模式②)
+# 六类代表。
+#
+# 顺带回答一个实务问题:「换个信号停」到底有没有用?比如 php 认 SIGINT 不认 SIGTERM,
+# 那把容器的 STOPSIGNAL 设成 SIGINT 是不是就绕过了?—— 本表会给出确切答案。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "47 4 * * 2"
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 跑扫描
+        run: |
+          set -uo pipefail
+          chmod +x poc/sweep.sh
+          STOP_TIMEOUT=5 ./poc/sweep.sh 2>&1 | tee sweep.md
+          echo
+          echo "===== sweep.md ====="
+          cat sweep.md
+
+      - name: 上传结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signal-sweep
+          path: |
+            sweep.md
+            sweep.tsv
+
+      - name: 断言 —— 无 handler 的变体只有 SIGTERM 会卡住
+        run: |
+          set -uo pipefail
+          fail=0
+          # sweep.tsv: 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时 <TAB> exit
+          for rt in php python rust; do
+            for sig in SIGTERM SIGINT SIGHUP SIGQUIT; do
+              code=$(awk -F'\t' -v r="$rt" -v s="$sig" \
+                '$1==r && $2=="no" && $3=="stop" && $4==s {print $6; exit}' sweep.tsv)
+              echo "  $rt (无 --init, $sig) exit=$code"
+              if [ "$sig" = "SIGTERM" ]; then
+                [ "$code" = "137" ] || { echo "    ✗ 期望 137(信号递送不到,卡住)"; fail=1; }
+              else
+                [ "$code" != "137" ] || { echo "    ✗ 不该卡 —— 这个信号默认动作=终止"; fail=1; }
+              fi
+            done
+          done
+          exit $fail
+
+      - name: 断言 —— 加了 --init 之后谁都不卡
+        run: |
+          set -uo pipefail
+          fail=0
+          while IFS=$'\t' read -r rt init method sig secs code; do
+            [ "$init" = "yes" ] || continue
+            [ "$method" = "stop" ] || continue
+            [ "$code" = "137" ] && { echo "  ✗ $rt ($sig) 带 --init 仍然卡住"; fail=1; }
+          done < sweep.tsv
+          [ "$fail" = "0" ] && echo "  ✓ 带 --init 时没有任何组合卡住"
+          exit $fail
+
+      - name: 断言 —— docker kill 恒为 137
+        run: |
+          set -uo pipefail
+          fail=0
+          while IFS=$'\t' read -r rt init method sig secs code; do
+            [ "$method" = "kill" ] || continue
+            echo "  $rt (--init=$init) kill exit=$code"
+            [ "$code" = "137" ] || { echo "    ✗ 期望 137"; fail=1; }
+          done < sweep.tsv
+          exit $fail
