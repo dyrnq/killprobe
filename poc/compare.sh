@@ -17,6 +17,8 @@
 
 set -uo pipefail
 
+# 结果文件写到**调用者所在目录**(和 workflow 里的 `tee matrix.md` 同址)
+OUT_DIR="$(pwd)"
 cd "$(dirname "$0")" || exit 1
 
 STOP_TIMEOUT="${STOP_TIMEOUT:-5}"
@@ -66,7 +68,7 @@ row() {
     # 同一行再写一份机器可读的 TSV,给 CI 的断言用
     # (表格里用的是显示名,断言要按 key 匹配,所以另存一份)
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$RUNTIME" "$2" "${3}" "$4" "$5" "$6" "$7" >> matrix.tsv
+        "$RUNTIME" "$2" "${3}" "$4" "$5" "$6" "$7" >> "${OUT_DIR}/matrix.tsv"
 }
 
 # --- 测单个组合 -------------------------------------------------------------
@@ -161,7 +163,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
     done
 fi
 
-: > matrix.tsv
+: > "${OUT_DIR}/matrix.tsv"
 echo
 echo "### 各运行时作为容器 PID 1 的关停行为"
 echo
