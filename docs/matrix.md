@@ -171,6 +171,20 @@ go 则是 **Go 自己撞上了同一条内核规则,只能以 exit(2) 收场**�
 **加了 `--init` 之后**,退出码就是标准的 `128+信号号` 了:
 SIGHUP→129、SIGQUIT→131、SIGINT→130、SIGTERM→143 —— 干净利落。
 
+### 两个「信号递送到了但进程不退」的样本
+
+上面 java 那行 **SIGQUIT 卡住**尤其值得单独说 —— 它**不是**内核丢信号,而是 JVM 自己的行为:
+
+> **JVM 收到 SIGQUIT 只 dump 线程栈,不退出。** (`kill -3 <pid>` 就是 `jstack` 的
+> 实现方式 —— 给 JVM 发 SIGQUIT 拿到的是线程栈,进程继续跑。)
+
+所以 `docker stop --signal=SIGQUIT` 停一个 Java 容器,信号是**递送到了**的,
+但 JVM 压根不打算退出 → 只能等宽限期耗尽后 SIGKILL → **137**。
+
+加上 `--init` 也一样(实测 `java + SIGQUIT + --init` → 5097ms → 137)。
+
+这和 `nodehook`(handler 故意卡住)是同一类 —— **模式②**。
+
 ### 停止方式的对比
 
 | 方式 | 耗时 | exit | 说明 |
