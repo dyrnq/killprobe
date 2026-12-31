@@ -46,7 +46,7 @@ jobs:
             /bin/sh -c "trap 'exit 0' TERM; echo $marker; sleep 300" >/dev/null
           sleep 1
           start=$(date +%s%N)
-          sudo systemctl stop "$unit" >/dev/null 2>&1
+          sudo systemctl stop "$unit" >/dev/null 2>&1 || true
           end=$(date +%s%N)
           ms=$(( (end - start) / 1000000 ))
           echo "  正常响应 SIGTERM:stop 耗时 ${ms}ms"
@@ -74,7 +74,9 @@ jobs:
             sleep 1
 
             start=$(date +%s%N)
-            sudo systemctl stop "$unit" >/dev/null 2>&1
+            # ⚠️ KillMode=process 时子进程留在 cgroup 里,systemd 清不掉 unit,
+            #    systemctl stop 会返回非零 —— 不能让它中断 step(GH 默认 bash -e)
+            sudo systemctl stop "$unit" >/dev/null 2>&1 || true
             end=$(date +%s%N)
             ms=$(( (end - start) / 1000000 ))
 
@@ -108,7 +110,7 @@ jobs:
             /bin/sleep 300 >/dev/null
           sleep 1
           start=$(date +%s%N)
-          sudo systemctl stop "$unit" >/dev/null 2>&1
+          sudo systemctl stop "$unit" >/dev/null 2>&1 || true
           end=$(date +%s%N)
           ms=$(( (end - start) / 1000000 ))
           echo "  ExecStop 睡 300s,TimeoutStopSec=5 → stop 耗时 ${ms}ms"

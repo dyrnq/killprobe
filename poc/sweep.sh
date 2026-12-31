@@ -85,7 +85,7 @@ for rt in "${VARIANTS[@]}"; do
             docker rm -f "$name" >/dev/null 2>&1
             args=(-d --name "$name")
             [ "$init" = "yes" ] && args+=(--init)
-            docker "${args[@]}" "$image" >/dev/null 2>&1 || { row "$rt" "$init" "stop" "$sig" "?" "启动失败"; continue; }
+            docker run "${args[@]}" "$image" >/dev/null 2>&1 || { row "$rt" "$init" "stop" "$sig" "?" "启动失败"; continue; }
             sleep 1
 
             start=$(date +%s%N)
@@ -103,7 +103,7 @@ for rt in "${VARIANTS[@]}"; do
             docker rm -f "$name" >/dev/null 2>&1
             args=(-d --name "$name")
             [ "$init" = "yes" ] && args+=(--init)
-            docker "${args[@]}" "$image" >/dev/null 2>&1 || continue
+            docker run "${args[@]}" "$image" >/dev/null 2>&1 || continue
             sleep 1
             start=$(date +%s%N)
             docker kill --signal="$sig" "$name" >/dev/null 2>&1
@@ -118,7 +118,7 @@ for rt in "${VARIANTS[@]}"; do
         docker rm -f "$name" >/dev/null 2>&1
         args=(-d --name "$name")
         [ "$init" = "yes" ] && args+=(--init)
-        docker "${args[@]}" "$image" >/dev/null 2>&1 || continue
+        docker run "${args[@]}" "$image" >/dev/null 2>&1 || continue
         sleep 1
         start=$(date +%s%N)
         docker rm -f "$name" >/dev/null 2>&1
