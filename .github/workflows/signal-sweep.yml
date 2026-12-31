@@ -17,8 +17,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  schedule:
-    - cron: "47 4 * * 2"
 
 jobs:
   sweep:
