@@ -151,18 +151,22 @@ SSH 进去触发真关机,串口输出落文件直接抓 console。
 
 ## PoC:各运行时的容器关停对比
 
-[`poc/`](poc/) 下是一套可复现的最小镜像,每个运行时的应用都只做一件事 —— 当容器
-PID 1 睡过去:
+[`poc/`](poc/) 下是一套可复现的最小镜像,每个变种一个独立目录,自带 `src/` 和
+`Dockerfile`(构建上下文就是该目录),互不掺杂:
 
-| 目录 | 内容 |
-|---|---|
-| `poc/Dockerfile.php` | `php -S` (cli-server SAPI) |
-| `poc/Dockerfile.python` | `python3` 默认 |
-| `poc/Dockerfile.java` | 纯 `main` |
-| `poc/Dockerfile.springboot` | 最小 Spring Boot 应用(Maven 构建) |
-| `poc/Dockerfile.rust` | Rust 静态二进制 |
-| `poc/Dockerfile.go` | Go 静态二进制 |
-| `poc/compare.sh` | 跑矩阵,输出 markdown 表格 |
+| 目录 | 内容 | 预期(无 `--init`) |
+|---|---|---|
+| `poc/php/` | `php -S` (cli-server SAPI) | 137 卡住 |
+| `poc/python/` | `python3` 默认 | 137 卡住 |
+| `poc/pythonsig/` | `python3` + SIGTERM handler | **0 优雅退出** |
+| `poc/java/` | 纯 `main` | 143 优雅 |
+| `poc/javahook/` | 同一 JVM + 卡死的 shutdown hook | 137 卡住(模式②) |
+| `poc/springboot/` | 最小 Spring Boot 应用(Maven 构建) | 143 优雅 |
+| `poc/rust/` | Rust 静态二进制 | 137 卡住 |
+| `poc/go/` | Go 静态二进制 | 2(Go 自己的兜底,见 docs) |
+| `poc/gohook/` | Go + `signal.Notify` 后 handler 卡死 | 137 卡住(模式②) |
+| `poc/nodehook/` | Node + `process.on('SIGTERM')` 后卡死 | 137 卡住(模式②) |
+| `poc/compare.sh` | 跑矩阵,输出 markdown 表格 + `matrix.tsv` | |
 
 ```bash
 cd poc && ./compare.sh          # 全部运行时

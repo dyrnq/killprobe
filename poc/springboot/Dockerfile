@@ -1,8 +1,8 @@
 # Spring Boot 应用作为容器 PID 1
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
-COPY springboot/pom.xml .
-COPY springboot/src ./src
+COPY pom.xml .
+COPY src ./src
 RUN mvn -q -B -DskipTests package
 
 FROM eclipse-temurin:21-jre

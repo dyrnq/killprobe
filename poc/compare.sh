@@ -154,7 +154,8 @@ echo "构建镜像..."
 if [ -z "${SKIP_BUILD:-}" ]; then
     for rt in "${RUNTIMES[@]}"; do
         printf '  %-12s ' "$rt"
-        if docker build -q -t "$REGISTRY/$rt" -f "Dockerfile.$rt" . >/dev/null 2>&1; then
+        # 每个变种一个独立目录:构建上下文 = 该变种目录,Dockerfile 也在里面
+        if docker build -q -t "$REGISTRY/$rt" -f "$rt/Dockerfile" "$rt" >/dev/null 2>&1; then
             echo "ok"
         else
             echo "构建失败"
