@@ -48,7 +48,7 @@ jobs:
           set -uo pipefail
           fail=0
           # 预期(无 --init, docker stop --signal=X):
-          #   卡 = 该信号默认动作=终止 **且** 程序没为它装 handler → 内核丢弃 → 137
+          #   卡   = 该信号默认动作=终止 **且** 程序没为它装 handler → 内核丢弃 → 137
           #   不卡 = 程序为它装了 handler → 信号递送得到 → 进程正常结束
           # 用 "卡"/"-" 表示。
           #   php     装了 SIGINT handler(JVM 之外 php cli-server 只装 INT 和 PIPE)
@@ -56,10 +56,10 @@ jobs:
           #   rust    一个 handler 都不装
           #   java    JVM 装了 TERM/INT/HUP,但**没装 QUIT** → SIGQUIT 照样卡
           declare -A EXPECT=(
-            [php]="卡 - 卡 卡"
-            [python]="卡 - 卡 卡"
+            [php]="卡 不卡 卡 卡"
+            [python]="卡 不卡 卡 卡"
             [rust]="卡 卡 卡 卡"
-            [java]="- - - 卡"
+            [java]="不卡 不卡 不卡 卡"
           )
           # sweep.tsv: 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时 <TAB> exit
           for rt in php python rust java; do
