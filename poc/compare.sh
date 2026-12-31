@@ -49,7 +49,9 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
     [ -n "$signal" ] && runargs+=(--stop-signal "$signal")
 
     local err
-    if ! err=$(docker "${runargs[@]}" "$image" 2>&1 >/dev/null); then
+    # ⚠️ 别漏了 run 子命令 —— 漏了会把 -d 传给 docker 根命令:
+    #    "unknown shorthand flag: 'd' in -d"
+    if ! err=$(docker run "${runargs[@]}" "$image" 2>&1 >/dev/null); then
         echo "  [$RUNTIME/$useinit/${signal:-默认}] docker run 失败: $err"
         row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "启动失败"
         return
