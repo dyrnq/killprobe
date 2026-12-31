@@ -67,6 +67,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 cloud-image-utils qemu-utils
 
+      - name: 生成一对 SSH 密钥(公钥要塞进 guest)
+        run: |
+          set -uo pipefail
+          rm -f /tmp/kp_key /tmp/kp_key.pub
+          ssh-keygen -q -t ed25519 -N '' -f /tmp/kp_key <<< y >/dev/null 2>&1
+          cat /tmp/kp_key.pub
+
       - name: 下载 Debian 13 cloud image
         run: |
           set -euo pipefail
@@ -78,13 +85,16 @@ jobs:
       - name: 生成 cloud-init seed
         run: |
           set -euo pipefail
-          cat > user-data <<'EOF'
+          PUB=$(cat /tmp/kp_key.pub)
+          cat > user-data <<EOF
           #cloud-config
           users:
             - name: vm
               sudo: ALL=(ALL) NOPASSWD:ALL
               shell: /bin/bash
               lock_passwd: true
+              ssh_authorized_keys:
+                - ${PUB}
           ssh_pwauth: false
           disable_root: true
           runcmd:
@@ -139,20 +149,22 @@ jobs:
       - name: 等 guest 起来(第一次启动)
         run: |
           set -euo pipefail
-          for i in $(seq 1 60); do
-            if ssh -p 2222 -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+          for i in $(seq 1 40); do
+            if ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=5 \
                  -o UserKnownHostsFile=/dev/null vm@127.0.0.1 true 2>/dev/null; then
               echo "guest 已就绪 (第 $i 次尝试)"; exit 0
             fi
-            echo "等待 SSH ... ($i)"; sleep 10
+            echo "等待 SSH ... ($i)"; sleep 5
           done
-          echo "guest 一直没起来"; tail -50 console.log || true; exit 1
+          echo "guest 一直没起来 —— 串口日志尾部:"
+          tail -60 console.log 2>/dev/null || echo "(console.log 为空)"
+          exit 1
 
       - name: 等 cloud-init 把准备工作做完
         run: |
           set -euo pipefail
           for i in $(seq 1 60); do
-            if ssh -p 2222 -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+            if ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=5 \
                  -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
                  'test -f /var/lib/cloud/instance/killprobe-ready' 2>/dev/null; then
               echo "cloud-init 准备完成 (第 $i 次尝试)"; exit 0
@@ -164,7 +176,7 @@ jobs:
       - name: 检查 guest 里的前提条件
         run: |
           set -euo pipefail
-          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 '
+          ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 '
             set -e
             echo "--- live-restore ---"
             docker info --format "{{.LiveRestoreEnabled}}"
@@ -177,12 +189,12 @@ jobs:
       - name: 重启 guest(让 console=ttyS0 生效,串口才开始有输出)
         run: |
           set -euo pipefail
-          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
+          ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
             'sudo systemctl reboot' || true
           # 等它回来
           for i in $(seq 1 60); do
             sleep 10
-            if ssh -p 2222 -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+            if ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=5 \
                  -o UserKnownHostsFile=/dev/null vm@127.0.0.1 true 2>/dev/null; then
               echo "guest 重启完成 (第 $i 次尝试)"; exit 0
             fi
@@ -192,7 +204,7 @@ jobs:
       - name: 确认容器在重启后还在(证明 live-restore 起了作用)
         run: |
           set -euo pipefail
-          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
+          ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
             'docker ps --format "{{.Names}} {{.Status}}"; docker exec offender sh -c "grep -E \"^NSpid|^SigCgt\" /proc/1/status"' \
             | tee after-reboot.txt
 
@@ -200,7 +212,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "guest 开始关机,systemd-shutdown 会等一个杀不掉的 php ..."
-          ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
+          ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
             'sudo systemctl poweroff' || true
           sleep 30
 
