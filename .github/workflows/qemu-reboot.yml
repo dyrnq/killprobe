@@ -124,27 +124,37 @@ jobs:
       #    就装好了 → apt 不会下载任何 deb → glob 空 → cp 报错 → 整个 step 挂掉
       #    (上游 bug)。上面的步骤已经自己装了 qemu,直接跳过。
 
-      - name: Start QEMU
-        id: start-qemu
-        uses: etchdroid/qemu-kvm-action/start@v1
-        with:
-          enable-kvm: true
-          cpu: host
-          smp: 2
-          memory: 2048
-          flags: |
-            -drive
-            file=disk.qcow2,if=virtio,format=qcow2
-            -drive
-            file=seed.img,if=virtio,format=raw
-            -netdev
-            user,id=n0,hostfwd=tcp::2222-:22
-            -device
-            virtio-net-pci,netdev=n0
-            -display
-            none
-            -serial
-            file=console.log
+      # ── 安全边界 ──────────────────────────────────────────────────
+      # 外部来源:cloud.debian.org 的 Debian 13 官方 cloud image
+      #            (https://cloud.debian.org/images/cloud/trixie/),
+      #            以及其中的 Debian 官方 docker.io 包。
+      #            不用任何第三方镜像或第三方 action。
+      # reboot/poweroff 的作用域:**只在 QEMU guest 内部**执行
+      #            (ssh → guest → systemctl poweroff)。
+      #            runner 自身从头到尾不调用任何 reboot/poweroff,
+      #            QEMU 也不带任何直通宿主电源管理的参数
+      #            (没有 -no-shutdown、没有 ACPI 关机直通)。
+      #            guest 是一次性虚拟机,最坏情况只影响它自己。
+      # ──────────────────────────────────────────────────────────────
+      - name: 启动 QEMU guest
+        run: |
+          set -uo pipefail
+          nohup qemu-system-x86_64 \
+            -enable-kvm -cpu host -smp 2 -m 2048 \
+            -drive file=disk.qcow2,if=virtio,format=qcow2 \
+            -drive file=seed.img,if=virtio,format=raw \
+            -netdev user,id=n0,hostfwd=tcp::2222-:22 \
+            -device virtio-net-pci,netdev=n0 \
+            -display none \
+            -serial file:console.log \
+            > qemu.log 2>&1 &
+          echo $! > qemu.pid
+          sleep 8
+          if ! kill -0 "$(cat qemu.pid)" 2>/dev/null; then
+            echo "QEMU 启动失败 —— qemu.log:"; cat qemu.log; exit 1
+          fi
+          echo "QEMU guest 已启动 (PID $(cat qemu.pid))"
+          cat qemu.log
 
       - name: 等 guest 起来(第一次启动)
         run: |
@@ -158,6 +168,7 @@ jobs:
           done
           echo "guest 一直没起来 —— 串口日志尾部:"
           tail -60 console.log 2>/dev/null || echo "(console.log 为空)"
+          echo "--- qemu.log ---"; cat qemu.log 2>/dev/null || true
           exit 1
 
       - name: 等 cloud-init 把准备工作做完
@@ -216,11 +227,15 @@ jobs:
             'sudo systemctl poweroff' || true
           sleep 30
 
-      - name: Stop QEMU
+      - name: 停掉 QEMU guest
         if: always()
-        uses: etchdroid/qemu-kvm-action/stop@v1
-        with:
-          run-id: ${{ steps.start-qemu.outputs.run-id }}
+        run: |
+          if [ -f qemu.pid ] && kill -0 "$(cat qemu.pid)" 2>/dev/null; then
+            kill "$(cat qemu.pid)" 2>/dev/null || true
+            sleep 2
+            kill -9 "$(cat qemu.pid)" 2>/dev/null || true
+          fi
+          echo "--- qemu.log ---"; cat qemu.log 2>/dev/null || true
 
       - name: 断言 —— 抓到了 "Waiting for process"
         run: |
@@ -248,3 +263,4 @@ jobs:
           path: |
             console.log
             after-reboot.txt
+            qemu.log
