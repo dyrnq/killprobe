@@ -49,17 +49,17 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm || true
 
+          # ⚠️ 必须靠 udev 规则把设备权限改成 0666:
+          #    `usermod -aG kvm $USER` 只对**新登录的 shell** 生效,
+          #    当前 job 的 shell 拿不到组权限 → QEMU 报
+          #    "Could not access KVM kernel module: Permission denied"。
+          #    所以这里**不能再 chmod 660**(那会把规则给的 0666 又改回去)。
           if [ ! -e /dev/kvm ]; then
             echo "警告:本 runner 没有 /dev/kvm(嵌套虚拟化不可用),QEMU 会退化成 TCG 模拟"
+          elif [ -w /dev/kvm ]; then
+            echo "KVM is ready ✓ (/dev/kvm 可写)"
           else
-            sudo chown root:kvm /dev/kvm 2>/dev/null || true
-            sudo chmod 660 /dev/kvm 2>/dev/null || true
-            sudo usermod -aG kvm "$USER" 2>/dev/null || true
-            if sudo test -w /dev/kvm; then
-              echo "KVM is ready ✓"
-            else
-              echo "警告:/dev/kvm 仍不可写 —— QEMU 会退化成 TCG 模拟(慢,但能跑)"
-            fi
+            echo "警告:/dev/kvm 仍不可写 —— QEMU 会退化成 TCG 模拟(慢,但能跑)"
           fi
 
       - name: Install QEMU + cloud-init tools
