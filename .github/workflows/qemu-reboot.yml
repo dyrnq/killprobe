@@ -139,7 +139,11 @@ jobs:
       - name: 启动 QEMU guest
         run: |
           set -uo pipefail
-          nohup qemu-system-x86_64 \
+          # ⚠️ 必须用 sudo 起 QEMU:
+          #    /dev/kvm 是 root:kvm 0660,而 `usermod -aG kvm $USER` 只对**新登录的
+          #    shell** 生效,当前 job 的 shell 拿不到组权限 → QEMU 会报
+          #    "Could not access KVM kernel module: Permission denied"。
+          nohup sudo qemu-system-x86_64 \
             -enable-kvm -cpu host -smp 2 -m 2048 \
             -drive file=disk.qcow2,if=virtio,format=qcow2 \
             -drive file=seed.img,if=virtio,format=raw \
