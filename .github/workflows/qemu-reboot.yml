@@ -194,11 +194,11 @@ jobs:
           ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 '
             set -e
             echo "--- live-restore ---"
-            docker info --format "{{.LiveRestoreEnabled}}"
+            sudo docker info --format "{{.LiveRestoreEnabled}}"
             echo "--- 容器 ---"
-            docker ps --format "{{.Names}} {{.Status}} {{.Image}}"
+            sudo docker ps --format "{{.Names}} {{.Status}} {{.Image}}"
             echo "--- 容器 PID 1 的 NSpid 与信号掩码 ---"
-            docker exec offender sh -c "grep -E \"^NSpid|^SigCgt\" /proc/1/status"
+            sudo docker exec offender sh -c "grep -E \"^NSpid|^SigCgt\" /proc/1/status"
           '
 
       - name: 重启 guest(让 console=ttyS0 生效,串口才开始有输出)
@@ -220,7 +220,7 @@ jobs:
         run: |
           set -euo pipefail
           ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
-            'docker ps --format "{{.Names}} {{.Status}}"; docker exec offender sh -c "grep -E \"^NSpid|^SigCgt\" /proc/1/status"' \
+            'sudo docker ps --format "{{.Names}} {{.Status}}"; sudo docker exec offender sh -c "grep -E \"^NSpid|^SigCgt\" /proc/1/status"' \
             | tee after-reboot.txt
 
       - name: 触发真正的关机 —— 复现卡顿
