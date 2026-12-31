@@ -34,6 +34,113 @@
 
 ---
 
+## 137 到底意味着什么
+
+CI 里判「卡住」看的是 `docker stop` 之后的退出码,先把语义讲清楚:
+
+| exit | 含义 | 说明 |
+|---|---|---|
+| **143** | 128 + 15(SIGTERM) | 进程**收到了** stop 信号并因此终止 → 干净 |
+| **137** | 128 + 9(SIGKILL) | 宽限期走完时进程**还活着**,被强杀 → **卡住了** |
+| **0** | 程序自己退出 | handler 里主动 `exit(0)` → 也没卡 |
+| **2** | Go runtime 的兜底 | 见 [docs/matrix.md](docs/matrix.md) |
+
+`docker stop --timeout N` 的流程就两步:
+
+```
+docker stop ──► SIGTERM ──► 等 N 秒 ──► SIGKILL
+```
+
+所以 **137 的准确含义是「宽限期走完了,它还活着」** —— 它没在 SIGTERM 下退出。
+可能是信号根本没送到(模式①),也可能是收到了但 handler 卡住(模式②)。
+
+### 模式 ①:为什么信号根本送不到
+
+一个 PID namespace 有一个 init 进程(容器里的 PID 1),它有个特殊职责:
+**收养孤儿并回收僵尸**。为了防止容器里任何一个进程随手就能把整个 namespace 的 init 打死,
+内核定了一条规矩(`man 7 pid_namespaces`):
+
+> 祖先 namespace 只能把「init 已建立 handler」的信号投递给子 namespace 的 init;
+> 默认动作=终止的信号(如 SIGTERM)会被**丢弃**。只有 SIGKILL / SIGSTOP 是强制投递的。
+
+于是当一个进程同时满足:
+
+1. 它是 PID namespace 的 init(`/proc/<pid>/status` 的 `NSpid` 末位 == 1)
+2. 它**没有** SIGTERM handler(`SigCgt` 的 bit 14 == 0)
+
+—— 内核就把发给它的 SIGTERM **静默丢弃**了。进程根本不知道有过这回事,
+自然不会退出,只能等 SIGKILL。**这就是「关机卡住」最常见的成因。**
+
+内核的实现就三步(`kernel/fork.c:2558` → `kernel/signal.c:82` → `kernel/signal.c:1217`):
+
+```c
+/* ① kernel/fork.c:2558 —— 给 namespace init 打标记 */
+			if (is_child_reaper(pid)) {          /* = 该 pid namespace 的 init */
+				ns_of_pid(pid)->child_reaper = p;
+				p->signal->flags |= SIGNAL_UNKILLABLE;   /* ★ */
+			}
+
+/* ② kernel/signal.c:82 —— 判定为 ignored,信号不递送 */
+		if (unlikely(t->signal->flags & SIGNAL_UNKILLABLE) &&      /* ★ 条件 1 */
+		    handler == SIG_DFL && !(force && sig_kernel_only(sig))) /* ★ 条件 2,3 */
+			return true;
+
+/* ③ kernel/signal.c:1217 —— force 只对 kernel-only 信号有区分度 */
+		if (!task_pid_nr_ns(current, task_active_pid_ns(t))) {   /* 来自祖先 namespace */
+			info->si_pid = 0;
+			force = true;
+		}
+```
+
+`KERNEL_ONLY_SIGNALS = SIGKILL | SIGSTOP`,所以对 SIGTERM 而言 `sig_kernel_only()` 恒为 false
+→ `!(force && false)` 恒为 true → **判定只看条件 1+2,与发送方在哪个 namespace 无关**。
+而 SIGKILL 因为是 kernel-only 信号,条件 ③ 反转 → **强制投递** → 这就是为什么
+「只有 SIGKILL 杀得掉」。
+
+### 模式 ②:信号送到了,但进程不退
+
+条件 2 不成立(有 handler)→ 信号**递送得到** → 但 handler 自己的逻辑卡住了。
+典型例子是 Java 的 shutdown hook:信号到了,JVM 开始跑 hook,hook 里在等数据库连接排空,
+那个等待不结束,进程就不退出。
+
+**`--init` 对模式 ② 完全无效** —— 信号已经递送到了,问题在 handler 逻辑本身。
+
+### 那 systemd 那边为什么是「干等 90 秒」
+
+`systemd-shutdown` 在所有 unit 停完之后由 **PID 1 把自己 `execve()` 掉**执行的:
+
+```c
+/* src/core/main.c:1612 */
+        xsprintf(timeout, "--timeout=%" PRI_USEC "us", arg_defaults.timeout_stop_usec);
+        const char* command_line[11] = {
+                SYSTEMD_SHUTDOWN_BINARY_PATH,   /* /usr/lib/systemd/systemd-shutdown */
+                table[objective],               /* reboot / poweroff / halt / kexec / exit */
+                timeout,                        /* --timeout=90000000us */
+                ...
+        };
+        execve(SYSTEMD_SHUTDOWN_BINARY_PATH, (char **) command_line, env_block);
+```
+
+然后两轮杀进程(`src/shutdown/shutdown.c:450`):
+
+```c
+log_info("Sending SIGTERM to remaining processes...");
+broadcast_signal(SIGTERM, true, true, arg_timeout);
+
+log_info("Sending SIGKILL to remaining processes...");
+broadcast_signal(SIGKILL, true, false, arg_timeout);
+```
+
+SIGTERM 那一轮对杀不掉的进程**完全无效**(模式①)→ 只能等满 `arg_timeout`
+(= `DefaultTimeoutStopSec`,默认 **90 秒**)→ 再发 SIGKILL 才结束。
+**这 90 秒就是「关机卡住」的全部成本。**
+
+而那行 `Waiting for process: <pid> (<comm>)` 是在等的过程中打的
+(`src/shared/killall.c` 的 `log_children_not_yet_killed()`),
+它在 SIGTERM 轮开始后 **10 秒**才打一次 —— 这也是我们能从时间戳反推原因的依据。
+
+---
+
 ## 工具:`sigcheck.sh`
 
 ```bash
@@ -80,6 +187,15 @@ PID 1     TERM (信号 15): BLOCKED  → 信号挂起,不递送
 
 > Rust 比 Go/Java 更危险,看着反直觉但很直白:**「不装 handler」平时是优点(直接死),
 > 当 namespace init 反而成了致命伤。**
+
+判据只有两条,所以**装一个 handler 就能翻盘** —— 见下面 PoC 里的 `pythonsig` 变体:
+同一门语言、同一套镜像,只差几行代码,结果从「卡住」变成「优雅退出」。
+
+> Go 那行要留意:它**不会卡**,但退出码是 **2** 而不是 143 —— Go runtime 自己撞上了
+> 同一条内核规则,只能以 `exit(2)` 收场。细节见 [docs/matrix.md](docs/matrix.md)。
+>
+> 判定这两条条件的具体方法见 [137 到底意味着什么](#137-到底意味着什么) 那一节,
+> 或直接用下面的 `sigcheck.sh`。
 
 ---
 
