@@ -59,13 +59,18 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
+          # ⚠️ 探测用的标识必须落在**子进程自己的 cmdline** 上:
+          #    主进程是个 sh,它的 cmdline 里虽然有 marker,但真正可能活下来的
+          #    是它 fork 出来的 sleep —— 而那个 sleep 的 cmdline 里没有 marker,
+          #    用 sh 的 marker 探测就会误判成「已清掉」。
+          #    所以给 sleep 用一个本次运行独有的时长(3$$ 前缀),直接按它探测。
+          SLEEPID="3$$"
           printf '%-16s %-10s %-10s %s\n' KillMode "stop耗时" "子进程" 说明
           for km in control-group mixed process; do
             unit="kp-ign-${km}-$$"
-            marker="kp-ign-${km}-$$"
             sudo systemd-run --unit="$unit" \
               --property=KillMode="$km" --property=TimeoutStopSec=5 --collect \
-              /bin/sh -c "trap '' TERM; echo $marker; sleep 300 & sleep 300" >/dev/null
+              /bin/sh -c "trap '' TERM; sleep $SLEEPID & sleep $SLEEPID" >/dev/null
             sleep 1
 
             start=$(date +%s%N)
@@ -75,12 +80,12 @@ jobs:
 
             # 主进程被杀了,但它 fork 出来的 sleep 还在不在?
             sleep 1
-            if pgrep -f "$marker" >/dev/null 2>&1; then
+            if pgrep -f "sleep ${SLEEPID}$" >/dev/null 2>&1; then
               child="存活"
               note="**变成孤儿,继续跑** ✗"
               [ "$km" = "process" ] || fail=1     # 只有 KillMode=process 才该留孤儿
-              # 精确清理:记下 PID,只杀它
-              pgrep -f "$marker" | while read -r p; do kill -9 "$p" 2>/dev/null; done
+              # 精确清理:只杀这一个
+              for p in $(pgrep -f "sleep ${SLEEPID}$" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
             else
               child="已清掉"
               note="随 cgroup 一起清掉 ✓"
@@ -117,20 +122,21 @@ jobs:
       - name: 主进程退出但留下子进程
         run: |
           set -uo pipefail
+          # 同样:标识放在子进程(cmdline)上
+          SLEEPID="4$$"
           for km in control-group process; do
             unit="kp-orph-${km}-$$"
-            marker="kp-orph-${km}-$$"
             sudo systemd-run --unit="$unit" \
               --property=KillMode="$km" --property=TimeoutStopSec=5 --collect \
-              /bin/sh -c "echo $marker; (sleep 300 &) ; exit 0" >/dev/null
+              /bin/sh -c "(sleep $SLEEPID &) ; exit 0" >/dev/null
             sleep 2
-            if pgrep -f "$marker" >/dev/null 2>&1; then
+            if pgrep -f "sleep ${SLEEPID}$" >/dev/null 2>&1; then
               st="存活"
             else
               st="已清掉"
             fi
             echo "  KillMode=$km 主进程已退出,子进程: $st"
-            for p in $(pgrep -f "$marker" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+            for p in $(pgrep -f "sleep ${SLEEPID}$" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
           done
 
       - name: 清理
