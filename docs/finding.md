@@ -6,6 +6,30 @@
 > ```
 > 从 `Reached target shutdown.target` (15:10:56) 到下一次开机 (15:14:24) 整整 **208 秒**。
 
+## 0. 这不是推测 —— CI 里能原样复现
+
+[`qemu-reboot.yml`](../.github/workflows/qemu-reboot.yml) 在 QEMU guest 里把三个条件凑齐
+(live-restore + 容器 PID 1 不认 SIGTERM + 真关机),抓下来的串口日志:
+
+```
+[   23.548989] systemd-shutdown[1]: Sending SIGTERM to remaining processes...
+[   33.555289] systemd-shutdown[1]: Waiting for process: 850 (php)
+[   50.454586] systemd-shutdown[1]: Waiting for process: 2112 (php)
+```
+
+**23.5s 发 SIGTERM → 33.5s 打印 `Waiting for process`,间隔正好 10 秒** ——
+与下面第 5 节从源码推出的 `date_log_child = now + 10s` 完全对上。
+
+被等的那个进程,现场就是:
+
+```
+$ sudo docker exec offender sh -c 'grep -E "^NSpid|^SigCgt" /proc/1/status'
+NSpid:	1                                   ← 它就是容器的 namespace init
+SigCgt:	0000000000000002                   ← 只有 SIGINT,没有 SIGTERM
+```
+
+完整串口日志作为 artifact `qemu-console` 上传。
+
 ---
 
 ## 1. 症状
