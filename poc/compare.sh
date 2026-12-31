@@ -22,7 +22,7 @@ cd "$(dirname "$0")" || exit 1
 STOP_TIMEOUT="${STOP_TIMEOUT:-5}"
 REGISTRY="${REGISTRY:-killprobe}"
 
-RUNTIMES=(php python java javahook springboot rust go)
+RUNTIMES=(php python java javahook springboot rust go pythonsig gohook nodehook)
 [ $# -gt 0 ] && RUNTIMES=("$@")
 
 # 每个运行时的附加 stop-signal 变体(用来复现 adminer 镜像的 STOPSIGNAL SIGINT)
@@ -39,6 +39,23 @@ declare -A APP_COMM=(
     [springboot]="java"
     [rust]="sleep"
     [go]="sleep"
+    [pythonsig]="python3"
+    [gohook]="sleep"
+    [nodehook]="node"
+)
+
+# 表格里显示的名字(比镜像 tag 直观)
+declare -A DISPLAY_NAME=(
+    [php]="php(cli-server)"
+    [python]="python3(默认)"
+    [java]="java(纯 main)"
+    [javahook]="javahook"
+    [springboot]="springboot"
+    [rust]="rust"
+    [go]="go"
+    [pythonsig]="python3(+TERM handler)"
+    [gohook]="go(+Notify 卡死)"
+    [nodehook]="node(+TERM 卡死)"
 )
 
 hr() { printf '%s\n' ""; }
@@ -46,6 +63,10 @@ hr() { printf '%s\n' ""; }
 row() {
     # $1=runtime $2=init(yes/no) $3=signal $4=handler $5=nspid $6=secs $7=code $8=verdict
     printf '| %s | %s | %s | %s | %s | %ss | %s | %s |\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8"
+    # 同一行再写一份机器可读的 TSV,给 CI 的断言用
+    # (表格里用的是显示名,断言要按 key 匹配,所以另存一份)
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$RUNTIME" "$2" "${3}" "$4" "$5" "$6" "$7" >> matrix.tsv
 }
 
 # --- 测单个组合 -------------------------------------------------------------
@@ -109,7 +130,8 @@ print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
         verdict="**超时后被 SIGKILL 强杀 ✗**"
     fi
 
-    row "$RUNTIME" "$useinit" "${signal:-SIGTERM(默认)}" "$has_term" "${nspid:-?}" \
+    row "${DISPLAY_NAME[$RUNTIME]:-$RUNTIME}" "$useinit" "${signal:-SIGTERM(默认)}" \
+        "$has_term" "${nspid:-?}" \
         "$((secs / 1000)).$((secs % 1000 / 100))" "$code" "$verdict"
 
     # 异常退出码时把容器日志打出来(panic 之类)
@@ -139,6 +161,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
     done
 fi
 
+: > matrix.tsv
 echo
 echo "### 各运行时作为容器 PID 1 的关停行为"
 echo

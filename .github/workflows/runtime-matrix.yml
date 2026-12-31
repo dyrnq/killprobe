@@ -39,16 +39,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: runtime-matrix
-          path: matrix.md
+          path: |
+            matrix.md
+            matrix.tsv
 
       - name: 断言 —— php/python/rust 在没有 --init 时会被强杀
         run: |
           set -uo pipefail
           fail=0
           for rt in php python rust; do
-            # 表格行: | runtime | no | ... | ... | ... | Ns | 137 | ... |
-            line=$(grep -E "^\| $rt \| no \|" matrix.md | head -1 || true)
-            code=$(echo "$line" | awk -F'|' '{print $8}' | tr -d ' ')
+            # matrix.tsv: runtime <TAB> init <TAB> signal <TAB> handler <TAB> nspid <TAB> secs <TAB> code
+            code=$(awk -F'\t' -v r="$rt" '$1==r && $2=="no" {print $7; exit}' matrix.tsv)
             echo "  $rt (无 --init) exit=$code"
             [ "$code" = "137" ] || { echo "    ✗ 期望 137(被强杀)"; fail=1; }
           done
@@ -58,9 +59,8 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          for rt in php python java springboot rust go; do
-            line=$(grep -E "^\| $rt \| yes \|" matrix.md | head -1 || true)
-            code=$(echo "$line" | awk -F'|' '{print $8}' | tr -d ' ')
+          for rt in php python java springboot rust go pythonsig; do
+            code=$(awk -F'\t' -v r="$rt" '$1==r && $2=="yes" {print $7; exit}' matrix.tsv)
             echo "  $rt (带 --init) exit=$code"
             case "$code" in
               0|143) ;;
@@ -69,19 +69,33 @@ jobs:
           done
           exit $fail
 
-      - name: 断言 —— javahook 是另一种失败模式,--init 治不了
+      - name: 断言 —— python 装 handler 就从卡住变成优雅退出
         run: |
           set -uo pipefail
           fail=0
-          for init in no yes; do
-            line=$(grep -E "^\| javahook \| $init \|" matrix.md | head -1 || true)
-            code=$(echo "$line" | awk -F'|' '{print $8}' | tr -d ' ')
-            echo "  javahook (--init=$init) exit=$code"
-            if [ "$code" != "137" ]; then
-              echo "    ✗ 期望 137 —— JVM 的 shutdown hook 卡住,信号递送到了但不退出"
-              fail=1
-            fi
+          code=$(awk -F'\t' '$1=="pythonsig" && $2=="no" {print $7; exit}' matrix.tsv)
+          echo "  python3(+TERM handler) (无 --init) exit=$code"
+          case "$code" in
+            0|143) ;;
+            *) echo "    ✗ 期望 0/143 —— 装了 handler 信号就递送得到,不该卡"; fail=1 ;;
+          esac
+          echo "  → 和 python3(默认)的 137 对照:同一门语言,只差一个 handler"
+          exit $fail
+
+      - name: 断言 —— 模式②:handler 卡住,--init 治不了
+        run: |
+          set -uo pipefail
+          fail=0
+          for rt in javahook gohook nodehook; do
+            for init in no yes; do
+              code=$(awk -F'\t' -v r="$rt" -v i="$init" '$1==r && $2==i {print $7; exit}' matrix.tsv)
+              echo "  $rt (--init=$init) exit=$code"
+              if [ "$code" != "137" ]; then
+                echo "    ✗ 期望 137 —— 信号递送到了但 handler 卡住,进程不退出"
+                fail=1
+              fi
+            done
           done
-          echo "  → javahook 无论有没有 --init 都是 137:说明这是「模式②」,"
-          echo "    内核那条规则不适用,--init 也救不了,只能修 hook 本身"
+          echo "  → 三个运行时无论有没有 --init 都是 137:说明这是「模式②」,"
+          echo "    内核那条规则不适用,--init 也救不了,只能修 handler 本身"
           exit $fail
