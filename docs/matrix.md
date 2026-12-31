@@ -20,30 +20,30 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 > `STOP_TIMEOUT=5`;**应用 NSpid 末位** = 1 表示应用自己就是容器的 namespace init。
 > 表格里是显示名,`matrix.tsv` 里是运行时 key。
 
-| 运行时 | --init | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit | 判定 |
-|---|---|---|---|---|---|---|
-| **php** (cli-server) | no | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **php** | yes | 无 | **7** | 0.0s | 143 | 优雅退出 ✓ |
-| **php** | no | (SIGINT) | 1 | 0.0s | 0 | 正常退出 ✓ |
-| **php** | yes | (SIGINT) | 7 | 0.0s | 0 | 正常退出 ✓ |
-| **python3** (默认) | no | 无 | **1** | 5.1s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **python3** | yes | 无 | **7** | 0.0s | 143 | 优雅退出 ✓ |
-| **python3 + TERM handler** | no | **有** | 1 | **0.0s** | **0** | **正常退出 ✓** |
-| **python3 + TERM handler** | yes | 有 | 7 | 0.0s | 0 | 正常退出 ✓ |
-| **java** (纯 main) | no | **有** | 1 | 0.0s | 143 | 优雅退出 ✓ |
-| **java** | yes | 有 | 7 | 0.0s | 143 | 优雅退出 ✓ |
-| **javahook**(同一 JVM,加了会睡 300s 的 shutdown hook) | no | 有 | 1 | 5.1s | **137** | **卡住 ✗** |
-| **javahook** | **yes** | 有 | 7 | 5.1s | **137** | **卡住 ✗** |
-| **springboot** | no | 有 | 1 | 0.1s | 143 | 优雅退出 ✓ |
-| **springboot** | yes | 有 | 7 | 0.1s | 143 | 优雅退出 ✓ |
-| **rust** | no | 无 | **1** | 5.0s | **137** | **超时后被 SIGKILL 强杀 ✗** |
-| **rust** | yes | 无 | **7** | 0.1s | 143 | 优雅退出 ✓ |
-| **go** | no | 有 | 1 | 0.0s | **2** | 见下 |
-| **go** | yes | 有 | 7 | 0.0s | 143 | 优雅退出 ✓ |
-| **go + Notify 卡死** | no | 有 | 1 | 5.0s | **137** | **卡住 ✗** |
-| **go + Notify 卡死** | **yes** | 有 | 7 | 5.1s | **137** | **卡住 ✗** |
-| **node + TERM 卡死** | no | 有 | 1 | 5.1s | **137** | **卡住 ✗** |
-| **node + TERM 卡死** | **yes** | 有 | 7 | 5.0s | **137** | **卡住 ✗** |
+| 运行时 | --init | stop 信号 | 运行时版本 | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit | 判定 |
+|---|---|---|---|---|---|---|---|---|
+| **php(cli-server)** | no | SIGTERM | **8.4.29** | 无 | 1 | 5.1s | 137 | **卡住 ✗** |
+| **php(cli-server)** | yes | SIGTERM | **8.4.29** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **php(cli-server)** | no | SIGINT | **8.4.29** | 无 | 1 | 0.1s | 0 | 正常退出 ✓ |
+| **php(cli-server)** | yes | SIGINT | **8.4.29** | 无 | 7 | 0.0s | 0 | 正常退出 ✓ |
+| **python3(默认)** | no | SIGTERM | **3.13.18** | 无 | 1 | 5.1s | 137 | **卡住 ✗** |
+| **python3(默认)** | yes | SIGTERM | **3.13.18** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **java(纯 main)** | no | SIGTERM | **21.0.13.1** | 有 | 1 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **java(纯 main)** | yes | SIGTERM | **21.0.13.1** | 有 | 8 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **javahook** | no | SIGTERM | **21.0.13.1** | 有 | 1 | 5.1s | 137 | **卡住 ✗** |
+| **javahook** | yes | SIGTERM | **21.0.13.1** | 有 | 7 | 5.1s | 137 | **卡住 ✗** |
+| **springboot** | no | SIGTERM | **21.0.13.1** | 有 | 1 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **springboot** | yes | SIGTERM | **21.0.13.1** | 有 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **rust** | no | SIGTERM | **1.98.1** | 无 | 1 | 5.1s | 137 | **卡住 ✗** |
+| **rust** | yes | SIGTERM | **1.98.1** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **go** | no | SIGTERM | **1.23.12** | 有 | 1 | 0.1s | 2 | **异常退出码 2** |
+| **go** | yes | SIGTERM | **1.23.12** | 有 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **python3(+TERM handler)** | no | SIGTERM | **3.13.18** | 有 | 1 | 0.1s | 0 | 正常退出 ✓ |
+| **python3(+TERM handler)** | yes | SIGTERM | **3.13.18** | 有 | 7 | 0.1s | 0 | 正常退出 ✓ |
+| **go(+Notify 卡死)** | no | SIGTERM | **1.23.12** | 有 | 1 | 5.1s | 137 | **卡住 ✗** |
+| **go(+Notify 卡死)** | yes | SIGTERM | **1.23.12** | 有 | 7 | 5.1s | 137 | **卡住 ✗** |
+| **node(+TERM 卡死)** | no | SIGTERM | **22.24.0** | 有 | 1 | 5.1s | 137 | **卡住 ✗** |
+| **node(+TERM 卡死)** | yes | SIGTERM | **22.24.0** | 有 | 7 | 5.1s | 137 | **卡住 ✗** |
 
 **`NSpid` 末位这一列把判定标准直接可视化了**:无 `--init` 时是 **1**(应用就是容器的
 namespace init,受 PID-1 保护),加 `--init` 后变成 **7**(降为普通进程)。
