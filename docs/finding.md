@@ -341,11 +341,12 @@ FPM 的信号表(`sapi/fpm/fpm/fpm_signals.c:208`):
 | **Rust 1.98.1** | `0x440` | BUS, SEGV | **会** ✗ |
 | **php cli-server** | `0x2` | INT | **会** ✗ |
 | **python3(默认)** | `0x2` | INT | **会** ✗ |
-| **bash** | `0x4b813efb` | …(无 TERM)… | **会** ✗ |
+| **bash** | `0x10002` | INT, CHLD(**无 TERM**) | **会** ✗ |
 
 **Rust 比 Go/Java 更危险** —— 看着反直觉但很直白:
-Rust std 不装 SIGTERM handler → 走默认动作(终止)→ 非 init 时秒死 ✓;
-**当 namespace init 时内核把 SIGTERM 丢了 → 只能等 SIGKILL → 卡满超时** ✗。
+Rust std **不装** SIGTERM/INT/HUP/QUIT handler(它装的是 SIGSEGV/SIGBUS 做栈溢出保护,
+另外把 SIGPIPE 设成 SIG_IGN)→ 这几个信号走默认动作(终止)→ 非 init 时秒死 ✓;
+**当 namespace init 时内核把信号丢了 → 只能等 SIGKILL → 卡满超时** ✗。
 
 > **「不装 handler」平时是优点(直接死),当 PID 1 反而成了致命伤。**
 
@@ -354,6 +355,19 @@ Python 唯一比 php 强的地方:装 handler 只需一行
 ```python
 signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
 ```
+
+### 证据分级:哪些是实测,哪些是源码,哪些是反推
+
+| 结论 | 依据 |
+|---|---|
+| 各运行时的 `SigCgt`/`SigIgn`/`SigBlk` | **实测**(`/proc/<pid>/status`,原始十六进制) |
+| php cli-server 只装 SIGINT + SIGPIPE | **源码** `sapi/cli/php_cli_server.c:2926` |
+| FPM master 装 TERM/INT/USR1/USR2/CHLD/QUIT,**没有 SIGHUP** | **源码** `sapi/fpm/fpm/fpm_signals.c:208` + **实测**(SIGHUP 确实卡) |
+| `php:8.4-cli` 镜像默认没启用 pcntl | **实测** `function_exists("pcntl_signal")` → `bool(false)` |
+| Java 装了 TERM/INT/HUP 但**没装 QUIT** | **实测反推**(QUIT 那个信号卡住 → 说明没装 handler);JVM 的信号表没直接读源码 |
+| nginx 有 SIGTERM handler | **实测反推**(它的容器退出码是 255 而非 0 → 没被优雅停过 → 反倒说明 dockerd 根本没停它) |
+
+完整实测数据见 [matrix.md 的掩码表](matrix.md#各运行时的信号掩码实测)。
 
 ---
 

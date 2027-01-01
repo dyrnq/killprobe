@@ -114,18 +114,33 @@ func dieFromSignal(sig uint32) {
 php 是「信号递送不到」,javahook 是「递送到了但不退出」,
 go 则是 **Go 自己撞上了同一条内核规则,只能以 exit(2) 收场**。
 
-## 实测的信号掩码
+## 各运行时的信号掩码(实测)
 
-| 运行时 | `SigCgt` | 捕获的信号 |
-|---|---|---|
-| Java (corretto 21) | `0x0000000101005ccf` | INT, QUIT, ILL, BUS, FPE, SEGV, USR2, PIPE, **TERM** |
-| Go 1.23.1 | `0xfffffffd7fc1feff` | INT, QUIT, ILL, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, **TERM**, CHLD, URG, WINCH |
-| node | `0x0000000100004602` | …, **TERM**, … |
-| socat | `0x00000000000146ef` | …, **TERM**, … |
-| **Rust 1.98.1** | `0x0000000000000440` | BUS, SEGV(**无 TERM**) |
-| **php cli-server** | `0x0000000000000002` | INT |
-| **python3 (默认)** | `0x0000000000000002` | INT |
-| **bash** | `0x000000004b813efb` | INT, ILL, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, CHLD, WINCH(**无 TERM**) |
+> 直接读 `/proc/<pid>/status` 的 `SigCgt`/`SigIgn`/`SigBlk`(原始十六进制,**不带 `0x` 前缀**,
+> 按 16 进制解)。这一节是整套判定的**原始证据**,不是推断。
+>
+> ⚠️ 掩码是**逐线程**的;下面取的是主线程。`SigCgt` 与 `SigIgn` 互斥,
+> 同一信号不会同时出现。
+
+| 运行时 | 捕获(handler) | 忽略(SIG_IGN) | 有 TERM handler? | 来源 |
+|---|---|---|---|---|
+| **Go 1.23.1** | **25 个**:HUP, INT, QUIT, ILL, TRAP, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, **TERM**, STKFLT, CHLD, URG, XCPU, XFSZ, VTALRM, PROF, WINCH, IO, PWR, SYS | 无 | ✅ 有 | 实测 `0xfffffffd7fc1feff` |
+| **node** | INT, USR1, SEGV, **TERM** | PIPE, XFSZ | ✅ 有 | 实测 `0x0000000100004602` / `0x0000000001001000` |
+| **Java** (corretto 21) | INT, QUIT, ILL, BUS, FPE, SEGV, USR2, PIPE, **TERM** | — | ✅ 有 | 实测 `0x0000000101005ccf` |
+| **socat** | …, **TERM**, … | — | ✅ 有 | 实测 `0x00000000000146ef` |
+| **Rust 1.98.1** | **BUS, SEGV**(栈溢出保护) | QUIT, ILL, TRAP, ABRT, USR1, **PIPE** | ❌ 无 | 实测 `0x0000000000000440` |
+| **python3**(默认) | INT | **PIPE**, XFSZ | ❌ 无 | 实测 + `signal.getsignal()` 自报 |
+| **bash** | INT, CHLD(屏蔽 CHLD) | 无 | ❌ 无 | 实测 |
+| **php** cli-server | INT | PIPE | ❌ 无 | 实测 `0x0000000000000002` |
+| **php-fpm** master | TERM, INT, USR1, USR2, CHLD, QUIT —— **没有 SIGHUP** | — | ✅ 有 | 源码 `sapi/fpm/fpm/fpm_signals.c:208` |
+
+几个容易看错的点:
+
+- **Rust 不是「一个 handler 都不装」** —— 它装 SIGSEGV/SIGBUS(栈溢出保护),
+  并把 SIGPIPE 设成 `SIG_IGN`(`std/src/sys/pal/unix/mod.rs` 的 `sigpipe::DEFAULT =>
+  (false, Some(libc::SIG_IGN))`)。只是**恰好不装** TERM/INT/HUP/QUIT。
+- **Python 额外忽略 SIGPIPE 和 SIGXFSZ** —— `signal.getsignal(SIGPIPE)` 返回 `SIG_IGN`。
+- **Go 的 handler 覆盖面极广(25 个)**,但它的退出路径不是「优雅」而是 `exit(2)` 兜底。
 
 ## 信号维度:内核丢的不是「SIGTERM」,是**一整类**信号
 
@@ -155,7 +170,7 @@ go 则是 **Go 自己撞上了同一条内核规则,只能以 exit(2) 收场**�
 |---|---|
 | php 无 `--init`:TERM/HUP/QUIT 全卡,只有 INT 逃出 | php cli-server 只装了 `SIGINT` 和 `SIGPIPE` handler |
 | python 无 `--init`:同上 | Python 默认只装 `SIGINT`(转 KeyboardInterrupt) |
-| rust 无 `--init`:**四个全卡** | Rust std 一个 handler 都不装 |
+| rust 无 `--init`:**四个全卡** | Rust std **不装** TERM/INT/HUP/QUIT handler(只装 SIGSEGV/SIGBUS 做栈溢出保护,另外把 SIGPIPE 设成 SIG_IGN) |
 | **java 无 `--init`:只有 SIGQUIT 卡** | **JVM 装了 TERM/INT/HUP,但没装 QUIT** → 同一个 JVM,换个信号就卡 |
 
 ### 实务上的结论
@@ -193,8 +208,9 @@ SIGHUP→129、SIGQUIT→131、SIGINT→130、SIGTERM→143 —— 干净利落�
 | `docker kill` | **~80ms** | **137** | 直接 SIGKILL,不等宽限期 |
 | `docker rm -f` | ~85ms | (已删除) | 强杀 + 删除 |
 
-`docker kill` / `rm -f` **永远秒退** —— 因为 SIGKILL 是唯一对 namespace init
-**强制投递**的信号(内核豁免 PID-1 保护)。代价是没有任何优雅关闭的机会。
+`docker kill` / `rm -f` **永远秒退** —— 因为 SIGKILL 是唯一能**终止**进程的、对 namespace init
+**强制投递**的信号(内核只豁免 PIDKILL 和 SIGSTOP 两个;SIGSTOP 虽也强制投递,但它不终止进程)。
+代价是没有任何优雅关闭的机会。
 
 ## 结论
 
@@ -211,10 +227,21 @@ Rust std 不注册 SIGTERM handler → 默认动作=终止:
 
 > **「不装 handler」平时是优点,当 PID 1 反而是致命伤。**
 
-**3. Go 是最安全的组合。**
+**3. Go 的信号**递送得到**,但它的退出方式不优雅。**
 
-Go runtime 启动时就给一大票信号装了 handler(为了支持 `os/signal.Notify`),
-但没订阅者时 handler 走 `dieFromSignal` 照样终止 —— **既递送得到,又死得掉**。
+实测 Go runtime 给 **25 个**信号都装了 handler(几乎全部,含 TERM/HUP/QUIT/USR1),
+目的是支持 `os/signal.Notify`。但没订阅者时,TERM 这类走 `dieFromSignal`:
+
+```go
+	setsig(sig, _SIG_DFL)
+	raise(sig)          // ← 已经是 SIG_DFL,但进程是 namespace init → 内核丢弃
+	...
+	// If we are still somehow running, just exit with the wrong status.
+	exit(2)
+```
+
+**Go 的 exit 2 本身就是「内核把 SIGTERM 丢了」的证据** —— 不是 Go 的怪癖,
+是它走到兜底路径了。
 
 **3.5 一旦装了 handler,就轮到你负责退出了 —— 而且 `--init` 帮不上忙。**
 

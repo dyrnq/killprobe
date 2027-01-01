@@ -192,25 +192,31 @@ PID 1     TERM (信号 15): BLOCKED  → 信号挂起,不递送
 
 ### 实测:哪些运行时当容器 PID 1 会卡
 
-| 运行时 | 有 SIGTERM handler | 当容器 PID 1 会卡吗 |
-|---|---|---|
-| Java (corretto 21) | ✅ | 不会 ✓(但 shutdown hook 卡住会卡) |
-| Go 1.23 | ✅ | 不会 ✓ |
-| node | ✅ | 不会 ✓ |
-| nginx / sshd / socat / dockerd / containerd | ✅ | 不会 ✓ |
-| **Rust 1.98** | ❌ | **会** ✗ |
-| **php cli-server** | ❌ | **会** ✗ |
-| **python3(默认)** | ❌ | **会** ✗ |
-| **bash / sh** | ❌ | **会** ✗ |
+| 运行时 | 有 SIGTERM handler | 当容器 PID 1 会卡吗 | 依据 |
+|---|---|---|---|
+| Java (corretto 21) | ✅ | 不会 ✓(但 shutdown hook 卡住会卡) | 实测 |
+| Go 1.23 | ✅ | 不会 ✓ | 实测 |
+| node | ✅ | 不会 ✓ | 实测 |
+| nginx / sshd / socat / dockerd / containerd | ✅ | 不会 ✓ | 实测(nginx 为反推) |
+| **php-fpm** master | ✅ | 不会 ✓ | 源码 + 实测 |
+| **Rust 1.98** | ❌ | **会** ✗ | 实测 |
+| **php cli-server** | ❌ | **会** ✗ | 实测 + 源码 |
+| **python3(默认)** | ❌ | **会** ✗ | 实测 |
+| **bash / sh** | ❌ | **会** ✗ | 实测 |
 
 > Rust 比 Go/Java 更危险,看着反直觉但很直白:**「不装 handler」平时是优点(直接死),
 > 当 namespace init 反而成了致命伤。**
+>
+> (Rust 并非「一个 handler 都不装」—— 它装 SIGSEGV/SIGBUS 做栈溢出保护,
+> 并把 SIGPIPE 设成 SIG_IGN;只是恰好不装 TERM/INT/HUP/QUIT。)
 
 判据只有两条,所以**装一个 handler 就能翻盘** —— 见下面 PoC 里的 `pythonsig` 变体:
 同一门语言、同一套镜像,只差几行代码,结果从「卡住」变成「优雅退出」。
 
-> Go 那行要留意:它**不会卡**,但退出码是 **2** 而不是 143 —— Go runtime 自己撞上了
-> 同一条内核规则,只能以 `exit(2)` 收场。细节见 [docs/matrix.md](docs/matrix.md)。
+> Go 那行要留意:它**不会卡**,但退出码是 **2** 而不是 143 —— Go runtime 收到 TERM 后
+> 把 handler 复位成 SIG_DFL 再 raise,**内核按 PID-1 保护把这次 raise 丢了**,Go 于是走到
+> `exit(2)` 兜底。**这个 exit 2 本身就是「内核丢了 SIGTERM」的证据**,不是 Go 的怪癖。
+> 细节见 [docs/matrix.md](docs/matrix.md)。
 >
 > 判定这两条条件的具体方法见 [137 到底意味着什么](#137-到底意味着什么) 那一节,
 > 或直接用下面的 `sigcheck.sh`。
