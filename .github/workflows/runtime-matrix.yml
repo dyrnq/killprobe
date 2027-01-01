@@ -57,7 +57,7 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          for rt in php python java springboot rust go pythonsig; do
+          for rt in php php-fpm python java springboot rust go pythonsig; do
             code=$(awk -F'\t' -v r="$rt" '$1==r && $2=="yes" {print $7; exit}' matrix.tsv)
             echo "  $rt (带 --init) exit=$code"
             case "$code" in

@@ -55,14 +55,17 @@ jobs:
           #   python  装了 SIGINT handler(默认转 KeyboardInterrupt)
           #   rust    一个 handler 都不装
           #   java    JVM 装了 TERM/INT/HUP,但**没装 QUIT** → SIGQUIT 照样卡
+          #   php-fpm FPM master 在 C 层装了 sigaction(SIGTERM,…) → 四个信号全不卡
+          #            (同一个 PHP,换个 SAPI,结论相反 → 判据是「这个进程」不是「这门语言」)
           declare -A EXPECT=(
             [php]="卡 不卡 卡 卡"
+            [php-fpm]="不卡 不卡 不卡 不卡"
             [python]="卡 不卡 卡 卡"
             [rust]="卡 卡 卡 卡"
             [java]="不卡 不卡 不卡 卡"
           )
           # sweep.tsv: 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时 <TAB> exit
-          for rt in php python rust java; do
+          for rt in php php-fpm python rust java; do
             i=0
             for sig in SIGTERM SIGINT SIGHUP SIGQUIT; do
               i=$((i+1))

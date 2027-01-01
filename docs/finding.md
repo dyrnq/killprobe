@@ -242,7 +242,9 @@ docker rm -f adminer
 docker run -d --name adminer --init --restart always -p 8080:8080 adminer:5.4.1
 ```
 
-`--init` 的真实作用**不是**「让 php 收到 SIGTERM」(php 至今仍没有 SIGTERM handler),
+`--init` 的真实作用**不是**「让 php 收到 SIGTERM」(这个 `php -S` 进程的 cli-server SAPI 只装了
+SIGINT;而且官方 `php:8.4-cli` 镜像默认没启用 pcntl,那个容器里的 php 连注册 SIGTERM handler
+的 API 都没有),
 而是:
 
 > 让 php **不再是 namespace init** → `SIGNAL_UNKILLABLE` 不再设置 → 条件 1 不成立
@@ -272,6 +274,29 @@ docker run -d --name adminer --init --restart always -p 8080:8080 adminer:5.4.1
 阶段 ① 卡满的直接原因很可能是 2 个 MySQL 容器关库慢。给它们缩短 stop grace period
 (`docker run --stop-timeout 20`)。注意:Docker 28 之前 `docker update` 不支持
 `--stop-timeout` / `--stop-signal`。
+
+---
+
+## 6.5 别把「语言不支持」和「这个进程没装」混为一谈
+
+判定条件 ② 问的是**这个进程**装没装 handler,不是**这门语言**支不支持。以 PHP 为例,
+三个场景结论完全不同:
+
+| 场景 | SIGTERM handler | 装在哪(php-src PHP-8.4) | 当容器 PID 1 会卡吗 |
+|---|---|---|---|
+| **FPM master** | ✅ 有 | `sapi/fpm/fpm/fpm_signals.c:208` → `sigaction(SIGTERM, &act, 0)` | **不会**(docker stop 能优雅排空) |
+| **PHP CLI(装了 pcntl)** | ✅ 可注册 | `ext/pcntl/pcntl.c` `pcntl_signal()` 接受 1..num_signals | 看有没有注册 |
+| **php cli-server SAPI**(adminer 用的) | ❌ 没有 | `sapi/cli/php_cli_server.c:2926` 只有 `signal(SIGINT,…)` + `signal(SIGPIPE, SIG_IGN)` | **会** |
+
+还有一层:**官方 `php:8.4-cli` 镜像默认没启用 pcntl**,实测
+`php -r 'var_dump(function_exists("pcntl_signal"));'` → `bool(false)`
+→ 那个容器里的 php **连注册 SIGTERM handler 的 API 都不存在**。
+
+所以「PHP 没有 SIGTERM handler」是个讹传:它把 **FPM / Web 请求上下文**的限制
+和 `register_shutdown_function()`(那是 shutdown 回调,不是信号 handler,也不响应 SIGTERM)
+跟 cli-server 混为一谈了。**FPM master 是有 SIGTERM handler 的**。
+
+**判据始终是「那个进程的 `SigCgt` bit 14 是不是 1」** —— 与语言无关。
 
 ---
 

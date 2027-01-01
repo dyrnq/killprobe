@@ -24,7 +24,7 @@ cd "$(dirname "$0")" || exit 1
 STOP_TIMEOUT="${STOP_TIMEOUT:-5}"
 REGISTRY="${REGISTRY:-killprobe}"
 
-RUNTIMES=(php python java javahook springboot rust go pythonsig gohook nodehook)
+RUNTIMES=(php php-fpm python java javahook springboot rust go pythonsig gohook nodehook)
 [ $# -gt 0 ] && RUNTIMES=("$@")
 
 # 每个运行时的附加 stop-signal 变体(用来复现 adminer 镜像的 STOPSIGNAL SIGINT)
@@ -35,6 +35,7 @@ declare -A EXTRA_SIGNAL=(
 # 应用进程在容器里的 comm(用来把它从 docker-init 和 exec 的 sh 里区分出来)
 declare -A APP_COMM=(
     [php]="php"
+    [php-fpm]="php-fpm"
     [python]="python3"
     [java]="java"
     [javahook]="java"
@@ -49,6 +50,7 @@ declare -A APP_COMM=(
 # 表格里显示的名字(比镜像 tag 直观)
 declare -A DISPLAY_NAME=(
     [php]="php(cli-server)"
+    [php-fpm]="php-fpm(FPM master)"
     [python]="python3(默认)"
     [java]="java(纯 main)"
     [javahook]="javahook"

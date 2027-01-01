@@ -32,7 +32,7 @@ REGISTRY="${REGISTRY:-killprobe}"
 SIGNALS="${SIGNALS:-SIGTERM SIGINT SIGHUP SIGQUIT}"
 
 # 扫描用的变种:覆盖「无 handler」「有 handler」「模式②」三类
-VARIANTS=(php python rust java go nodehook)
+VARIANTS=(php php-fpm python rust java go nodehook)
 [ $# -gt 0 ] && VARIANTS=("$@")
 
 hr() { printf '%s\n' ""; }
