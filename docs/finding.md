@@ -298,6 +298,34 @@ SIGINT;而且官方 `php:8.4-cli` 镜像默认没启用 pcntl,那个容器里的
 
 **判据始终是「那个进程的 `SigCgt` bit 14 是不是 1」** —— 与语言无关。
 
+### 而且连「这个进程装了 SIGTERM handler」都不够 —— 得是**那个具体的信号**
+
+CI 实测(`poc/php-fpm/` 变体,FPM master 当容器 PID 1):
+
+| 信号 | exit | 判定 | 原因 |
+|---|---|---|---|
+| SIGTERM | 0 | 不卡 ✓ | FPM 装了 `sigaction(SIGTERM,…)` |
+| SIGINT | 0 | 不卡 ✓ | FPM 装了 |
+| SIGQUIT | 0 | 不卡 ✓ | FPM 装了 |
+| **SIGHUP** | **137** | **卡** ✗ | **FPM 没装 SIGHUP handler** → 默认动作=终止 → 被内核丢弃 |
+
+FPM 的信号表(`sapi/fpm/fpm/fpm_signals.c:208`):
+
+```c
+	if (0 > sigaction(SIGTERM,  &act, 0) ||
+	    0 > sigaction(SIGINT,   &act, 0) ||
+	    0 > sigaction(SIGUSR1,  &act, 0) ||
+	    0 > sigaction(SIGUSR2,  &act, 0) ||
+	    0 > sigaction(SIGCHLD,  &act, 0) ||
+	    0 > sigaction(SIGQUIT,  &act, 0)) {
+```
+
+**没有 SIGHUP。** 所以 FPM 容器虽然「有 SIGTERM handler」,换个 SIGHUP 去停照样卡死。
+
+**这条结论可以从源码预测,实测完全吻合** —— 是整套理论最强的一次验证:
+判据不是「这门语言支不支持」,不是「这个进程支不支持 SIGTERM」,
+而是「**这个进程为这个具体的信号装了 handler 没有**」。
+
 ---
 
 ## 7. 不是 php 特有的问题
