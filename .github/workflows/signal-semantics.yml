@@ -22,6 +22,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 记录 runner 规格
+        run: |
+          echo "=== GitHub runner 规格 ==="
+          echo "  CPU 核数   : $(nproc)  ($(grep -c ^processor /proc/cpuinfo) logical)"
+          echo "  CPU 型号   : $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
+          echo "  内存总量   : $(awk '/^MemTotal/{printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
+          echo "  可用内存   : $(awk '/^MemAvailable/{printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
+          echo "  磁盘(根)   : $(df -h / | awk 'NR==2{print $2" 总 / "$4" 可用"}')"
+          echo "  /dev/kvm   : $([ -e /dev/kvm ] && echo '存在' || echo '不存在')"
+          echo "  嵌套虚拟化 : $(systemd-detect-virt 2>/dev/null || echo n/a)"
+          echo "  内核       : $(uname -r)"
+          echo "  cgroup 限制: $(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a)"
+          echo "  CPU 配额   : $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo n/a)"
+
       - name: 环境自检
         run: |
           echo "kernel: $(uname -r)"
