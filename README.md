@@ -370,10 +370,18 @@ cd poc && ./compare.sh          # 全部运行时
 
 **结论见 [docs/matrix.md](docs/matrix.md)** —— 要点:
 
-> 决定会不会卡住关机的是**「有没有 SIGTERM handler」**,不是「会不会优雅关闭」。
+> 决定会不会卡住关机的是**「那个信号最终有没有真的让进程退出」** —— 不是「会不会优雅关闭」,
+> 也不只是「有没有装 SIGTERM handler」。
 > SIGTERM 的默认动作本来就是终止,所以「没装 handler」平时是优点(直接死),
-> **当容器 PID 1 时反而是致命伤**。
-> Rust / php / python / bash 都属于这一类;Java / Go / node / nginx / socat 不属于。
+> **当容器 PID 1 时反而是致命伤**:内核按 `man 7 pid_namespaces` 把第一发丢了(模式①)。
+> Rust / php / python / bash 属于这一类;Java(纯 main)/ Go / nginx / socat 不属于
+> (Java 自己的 shutdown hook 卡住是另一种失败 —— 模式②)。
+> **但「装了 handler」也不等于「不会卡」—— node 是反例**:它装了 SIGTERM handler
+> (`SigCgt=0x4602`),退出路径却是「把处置复位成 `SIG_DFL` 再 raise」,
+> 重发那一发因为 handler 已是 `SIG_DFL` 被 PID-1 保护丢弃 → 进程活着 → 照样卡满宽限期(模式②)。
+> 完整判据:**进程是 namespace init** + **它到「默认动作=终止」这条路走不通**
+> (要么压根没装 handler,要么装了却复位成 `SIG_DFL` 再重发)——
+> 见上面的正文和 [docs/matrix.md](docs/matrix.md#结论)。
 
 ## 流水线清单
 
