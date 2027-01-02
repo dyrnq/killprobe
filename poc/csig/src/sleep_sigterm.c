@@ -16,13 +16,24 @@
  *    (plain node 就是反例 —— 它的退出路径是「复位 SIG_DFL 再 raise」,
  *     重发那一发被 PID-1 保护丢弃 → 照样卡)。
  *    这里直接 _exit(0) → 退出码 0。
+ *
+ * ⚠️ handler 里只用 `write()`,**不用 printf/fprintf**:
+ *    POSIX 说 stdio 不是 async-signal-safe —— 信号正好打断同一条 FILE 的
+ *    stdio 调用时,handler 里再 fprintf(stderr) 可能死锁(那样这个 PoC 就会
+ *    时好时坏,exit 0 / 137 说不准)。write() 才是 async-signal-safe 的。
+ *    (SIGTERM 的号在 Linux 上恒为 15,直接写进消息里。)
  */
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
 
 static void on_sigterm(int signum) {
-	fprintf(stderr, "[c-sigterm] 收到 SIGTERM(%d),优雅退出\n", signum);
+	static const char msg[] = "[c-sigterm] 收到 SIGTERM(15),优雅退出\n";
+	(void)signum;
+	/* 写失败也无所谓:反正是要退出了 */
+	if (write(STDERR_FILENO, msg, sizeof msg - 1) < 0) {
+		/* 忽略 */
+	}
 	_exit(0);
 }
 
