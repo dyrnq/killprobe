@@ -52,13 +52,21 @@ jobs:
           #    当前 job 的 shell 拿不到组权限 → QEMU 报
           #    "Could not access KVM kernel module: Permission denied"。
           #    所以这里**不能再 chmod 660**(那会把规则给的 0666 又改回去)。
-          if [ ! -e /dev/kvm ]; then
-            echo "警告:本 runner 没有 /dev/kvm(嵌套虚拟化不可用),QEMU 会退化成 TCG 模拟"
-          elif [ -w /dev/kvm ]; then
+          #
+          # ⚠️ 加速方式必须在这里**先定好**:传了 `-enable-kvm` 但 KVM 用不了,
+          #    QEMU 是**直接启动失败**,它不会自动退化成 TCG。
+          #    所以按 /dev/kvm 的实际可用性算出参数,写进 qemu-accel.args,
+          #    启动那一步按文件里的参数来。
+          #    另外 `-cpu host` 只有 KVM 认 —— TCG 下必须换成 `-cpu qemu64`。
+          if [ -w /dev/kvm ]; then
             echo "KVM is ready ✓ (/dev/kvm 可写)"
+            printf '%s\n' "-enable-kvm" "-cpu" "host" > qemu-accel.args
           else
-            echo "警告:/dev/kvm 仍不可写 —— QEMU 会退化成 TCG 模拟(慢,但能跑)"
+            echo "警告:/dev/kvm 不可用 —— 改用 TCG(纯软件模拟)"
+            echo "      TCG 慢很多,启动 guest 可能超时;实验本身仍然有效。"
+            printf '%s\n' "-cpu" "qemu64" > qemu-accel.args
           fi
+          echo "QEMU 加速参数: $(tr '\n' ' ' < qemu-accel.args)"
 
       - name: Install QEMU + cloud-init tools
         run: |
@@ -140,12 +148,22 @@ jobs:
       - name: 启动 QEMU guest
         run: |
           set -uo pipefail
+          # 加速方式由「Enable KVM permissions」那一步按 /dev/kvm 的实际可用性决定:
+          #   有 KVM → -enable-kvm -cpu host
+          #   没 KVM → -cpu qemu64(TCG)
+          # ⚠️ 缺了这个文件就别猜:没有 -enable-kvm 时 QEMU 会走 TCG,
+          #    但 -cpu host 在 TCG 下是非法的 → 启动直接失败。
+          if [ ! -s qemu-accel.args ]; then
+            echo "缺少 qemu-accel.args —— 上一步没写成功"; exit 1
+          fi
+          mapfile -t ACCEL < qemu-accel.args
+          echo "QEMU 加速参数: ${ACCEL[*]}"
           # ⚠️ 必须用 sudo 起 QEMU:
           #    /dev/kvm 是 root:kvm 0660,而 `usermod -aG kvm $USER` 只对**新登录的
           #    shell** 生效,当前 job 的 shell 拿不到组权限 → QEMU 会报
           #    "Could not access KVM kernel module: Permission denied"。
           nohup sudo qemu-system-x86_64 \
-            -enable-kvm -cpu host -smp 2 -m 2048 \
+            "${ACCEL[@]}" -smp 2 -m 2048 \
             -drive file=disk.qcow2,if=virtio,format=qcow2 \
             -drive file=seed.img,if=virtio,format=raw \
             -netdev user,id=n0,hostfwd=tcp::2222-:22 \
@@ -232,10 +250,30 @@ jobs:
       - name: 触发真正的关机 —— 复现卡顿
         run: |
           set -euo pipefail
+          # 记下当前串口日志的长度:后面**只**看这段新增的内容,
+          # 这样断言就只可能来自**这次** poweroff,不会误命中更早的输出。
+          stat -c %s console.log > console.offset 2>/dev/null || echo 0 > console.offset
+          echo "  关机前 console.log 长度:$(cat console.offset) 字节"
           echo "guest 开始关机,systemd-shutdown 会等一个杀不掉的 php ..."
           ssh -p 2222 -i /tmp/kp_key -o StrictHostKeyChecking=no -o BatchMode=yes -o UserKnownHostsFile=/dev/null vm@127.0.0.1 \
             'sudo systemctl poweroff' || true
-          sleep 30
+
+          # ⚠️ 不能只 sleep 30 就把 QEMU 杀掉:
+          #    systemd-shutdown 的 SIGKILL 兜底要等 DefaultTimeoutStopSec
+          #    (默认 90s)耗尽才发出 → 30s 时 console.log 里还**没有**
+          #    "Sending SIGKILL to remaining processes",
+          #    后面的断言就永远不可能被满足(要么红,要么被别处的输出蒙对)。
+          #    这里轮询 console.log,等 SIGKILL 那行真的出现再收工(最多等 240s)。
+          OFF=$(cat console.offset)
+          for i in $(seq 1 80); do
+            if tail -c "+$((OFF + 1))" console.log 2>/dev/null | grep -q "Sending SIGKILL to remaining processes"; then
+              echo "  ✓ 已抓到 SIGKILL 兜底(等了 $((i * 3))s)"
+              break
+            fi
+            sleep 3
+          done
+          echo "--- console.log 里与两轮信号相关的行(仅本次 poweroff 之后) ---"
+          tail -c "+$((OFF + 1))" console.log 2>/dev/null | grep -nE "Sending SIG(TERM|KILL) to remaining processes|Waiting for process" || true
 
       - name: 停掉 QEMU guest
         if: always()
@@ -253,16 +291,34 @@ jobs:
           echo "===== console.log 尾部 ====="
           tail -60 console.log || true
           echo "==========================="
-          grep -qE "Waiting for process: [0-9]+ \(php\)" console.log || {
+          # ⚠️ 只查**这次 poweroff** 之后新增的内容(console.offset 之前是
+          #    第一次 reboot 那段 —— 它因为 console=ttyS0 还没生效而不进串口,
+          #    但别把「恰好没有」当成保证)
+          OFF=$(cat console.offset 2>/dev/null || echo 0)
+          NEW=$(tail -c "+$((OFF + 1))" console.log 2>/dev/null || true)
+          printf '%s\n' "$NEW" | grep -qE "Waiting for process: [0-9]+ \(php\)" || {
             echo "没有抓到 —— 复现失败"; exit 1; }
           echo "✓ 抓到了:"
-          grep -E "Waiting for process: [0-9]+ \(php\)" console.log
+          printf '%s\n' "$NEW" | grep -E "Waiting for process: [0-9]+ \(php\)"
 
-      - name: 断言 —— 两轮信号都在
+      - name: 断言 —— 两轮信号都在(且顺序正确)
         run: |
           set -euo pipefail
-          grep -q "Sending SIGTERM to remaining processes" console.log
-          grep -q "Sending SIGKILL to remaining processes" console.log
+          # ⚠️ 这两行只可能来自**最后那次 poweroff**:
+          #    前面那次 reboot 的关机阶段发生在 console=ttyS0 生效之前,
+          #    那时串口还没有输出 → 不会写进 console.log。
+          #    这里再用 console.offset 把范围卡死,不依赖上面那个前提。
+          OFF=$(cat console.offset 2>/dev/null || echo 0)
+          NEW=$(tail -c "+$((OFF + 1))" console.log 2>/dev/null || true)
+          printf '%s\n' "$NEW" | grep -q "Sending SIGTERM to remaining processes" || {
+            echo "没有抓到 SIGTERM 轮"; exit 1; }
+          printf '%s\n' "$NEW" | grep -q "Sending SIGKILL to remaining processes" || {
+            echo "没有抓到 SIGKILL 轮"; exit 1; }
+          # 顺序也该对:先 TERM 轮,后 KILL 轮(中间隔着 DefaultTimeoutStopSec)
+          term_line=$(printf '%s\n' "$NEW" | grep -n "Sending SIGTERM to remaining processes" | head -1 | cut -d: -f1)
+          kill_line=$(printf '%s\n' "$NEW" | grep -n "Sending SIGKILL to remaining processes" | head -1 | cut -d: -f1)
+          echo "  SIGTERM 轮在第 $term_line 行,SIGKILL 轮在第 $kill_line 行"
+          [ "$term_line" -lt "$kill_line" ] || { echo "    ✗ 顺序不对"; exit 1; }
           echo "✓ SIGTERM 轮 + SIGKILL 轮都在"
 
       - name: 上传日志

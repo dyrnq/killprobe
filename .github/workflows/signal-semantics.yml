@@ -47,20 +47,40 @@ jobs:
           set -uo pipefail
           # 造一个 PID namespace,其 PID 1 是一个不认 SIGTERM 的进程
           # (sleep 属于 coreutils,默认不装任何信号 handler)
-          sudo unshare --pid --fork --mount-proc sleep 300 &
+          #
+          # ⚠️ **绝不能**用 `pgrep -x sleep` 去找 namespace init:
+          #    runner 上只要还有别的容器在跑,它们的 PID 1 也满足
+          #    「NSpid 末位 == 1」,而且 PID 更小 → 会被 pgrep 优先选中 →
+          #    测的根本不是我们起的那个进程,断言就成了假通过。
+          #    (本地实测就踩到过:一个别的容器的 init 被选中,
+          #     它的 cmdline 是 /bin/bash /sleep.sh,和 sleep 毫无关系。)
+          #    所以给进程打一个**唯一标记**,只认自己的标记。
+          MARK="kp-sigterm-$$"
+          BG=""
+          CHILD=""
+          cleanup() {
+            [ -n "$CHILD" ] && sudo kill -9 "$CHILD" 2>/dev/null
+            [ -n "$BG" ] && kill "$BG" 2>/dev/null
+            return 0
+          }
+          trap cleanup EXIT
+
+          # exec -a 把 argv[0] 换成标记 → /proc/<pid>/cmdline 里能认出来
+          sudo unshare --pid --fork --mount-proc bash -c "exec -a '$MARK' sleep 300" &
+          BG=$!
           sleep 1
 
-          # ⚠️ 不能用 pgrep -P:$! —— 因为链是 shell → sudo → unshare → sleep,
+          # ⚠️ 不能用 pgrep -P:$! —— 因为链是 shell → sudo → unshare → bash,
           #    $! 是 sudo 的 PID,pgrep -P 拿到的是 unshare(它在宿主 namespace 里,
-          #    NSpid 只有一个数字)。要按 NSpid 末位 == 1 去找 namespace init。
+          #    NSpid 只有一个数字)。要按「标记 + NSpid 末位 == 1」去找 namespace init。
           CHILD=""
-          for p in $(pgrep -x sleep); do
-            if [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ]; then
-              CHILD="$p"; break
-            fi
+          for p in $(pgrep -f -- "$MARK" 2>/dev/null); do
+            [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ] || continue
+            [ "$(cat /proc/$p/comm 2>/dev/null)" = "sleep" ] || continue
+            CHILD="$p"; break
           done
           [ -n "$CHILD" ] || { echo "没找到 namespace init"; exit 1; }
-          echo "namespace 内 PID 1 的宿主 PID=$CHILD"
+          echo "namespace 内 PID 1 的宿主 PID=$CHILD  (标记 $MARK)"
 
           echo "--- 该进程的信号掩码 ---"
           grep -E '^NSpid|^SigCgt|^SigIgn|^SigBlk' "/proc/$CHILD/status"
@@ -81,15 +101,34 @@ jobs:
       - name: 对照 —— SIGKILL 是强制投递的
         run: |
           set -uo pipefail
-          sudo unshare --pid --fork --mount-proc sleep 301 &
+          # ⚠️ 这一步必须认**自己**的标记,不能扫全表:
+          #    runner 上任何「NSpid 末位 == 1」的进程都满足条件
+          #    (别的容器、别的 job 留下的都算),pgrep 先命中的是 PID 最小的那个
+          #    → SIGKILL 可能打在别人身上,真正要验的 sleep 301 从没被测过
+          #    → 对照实验假通过。
+          #    上一步的 sleep 300 已经被它的 cleanup 清掉了,但**不能**依赖这一点:
+          #    清理只是卫生,认标记才是正确性。
+          MARK="kp-sigkill-$$"
+          BG=""
+          CHILD=""
+          cleanup() {
+            [ -n "$CHILD" ] && sudo kill -9 "$CHILD" 2>/dev/null
+            [ -n "$BG" ] && kill "$BG" 2>/dev/null
+            return 0
+          }
+          trap cleanup EXIT
+
+          sudo unshare --pid --fork --mount-proc bash -c "exec -a '$MARK' sleep 301" &
+          BG=$!
           sleep 1
           CHILD=""
-          for p in $(pgrep -x sleep); do
-            if [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ]; then
-              CHILD="$p"; break
-            fi
+          for p in $(pgrep -f -- "$MARK" 2>/dev/null); do
+            [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ] || continue
+            [ "$(cat /proc/$p/comm 2>/dev/null)" = "sleep" ] || continue
+            CHILD="$p"; break
           done
           [ -n "$CHILD" ] || { echo "没找到"; exit 1; }
+          echo "  namespace init 宿主 PID=$CHILD  (标记 $MARK)"
           sudo kill -9 "$CHILD"
           sleep 1
           if sudo kill -0 "$CHILD" 2>/dev/null; then
@@ -104,26 +143,35 @@ jobs:
           if ! command -v docker-init >/dev/null 2>&1; then
             echo "  本机没有 docker-init,跳过"; exit 0
           fi
+          MARK="kp-app-$$"
+          BG=""
+          INIT=""
+          APP=""
+          cleanup() {
+            [ -n "$APP" ] && sudo kill -9 "$APP" 2>/dev/null
+            [ -n "$INIT" ] && sudo kill -9 "$INIT" 2>/dev/null
+            [ -n "$BG" ] && kill "$BG" 2>/dev/null
+            return 0
+          }
+          trap cleanup EXIT
+
           sudo unshare --pid --fork --mount-proc \
-            docker-init -- sleep 302 &
+            docker-init -- bash -c "exec -a '$MARK' sleep 302" &
+          BG=$!
           sleep 1
 
-          # namespace 的 PID 1 现在是 docker-init
-          INIT=""
-          for p in $(pgrep -x docker-init); do
-            if [ "$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)" = "1" ]; then
-              INIT="$p"; break
+          # namespace 的 PID 1 现在是 docker-init;应用进程是它的子进程(NSpid 末位 != 1)
+          for p in $(pgrep -f -- "$MARK" 2>/dev/null); do
+            n=$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)
+            comm=$(cat /proc/$p/comm 2>/dev/null)
+            if [ "$n" = "1" ] && [ "$comm" = "docker-init" ]; then
+              INIT="$p"
+            elif [ -n "$n" ] && [ "$n" != "1" ] && [ "$comm" = "sleep" ]; then
+              APP="$p"
             fi
           done
           [ -n "$INIT" ] || { echo "  没找到 docker-init 作为 init"; exit 1; }
           echo "  namespace init 现在是 docker-init (PID $INIT)"
-
-          # 应用进程:NSpid 末位 != 1
-          APP=""
-          for p in $(pgrep -x sleep); do
-            n=$(awk '/^NSpid/{print $NF}' /proc/$p/status 2>/dev/null)
-            [ -n "$n" ] && [ "$n" != "1" ] && { APP="$p"; break; }
-          done
           [ -n "$APP" ] || { echo "  没找到应用进程"; exit 1; }
           echo "  应用进程 PID=$APP  NSpid 末位=$(awk '/^NSpid/{print $NF}' /proc/$APP/status)"
 
