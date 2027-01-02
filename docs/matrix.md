@@ -327,7 +327,11 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
   - **信号 33 不是实时信号**,占的是 **libc 内部自留的号**:glibc 叫 `SIGSETXID`、musl 叫 `SIGCANCEL`。
     **名字随 libc 变** —— 实测:musl 的 `sigaction()` 对 **32、33、34** 一律返回 `EINVAL`;
     glibc 的只对 **32、33** 返回 `EINVAL`(34 在 glibc 下能正常装)→ 两套 libc 各自留的号不一样。
-    (musl 的 `pthread_cancel` 实测送的就是 **33** 号;glibc 送的是 `SIGRTMIN`=34。)
+    (取消信号实测:musl 的 `pthread_cancel` 送 **33**(musl 的 `SIGCANCEL`);glibc 送 **32**
+    (glibc 的 `SIGCANCEL` = 内部 `__SIGRTMIN`,见 glibc 头 `bits/signum-arch.h:61`:`#define __SIGRTMIN 32`)。)
+    ⚠️ **strace 打印的信号名是内核号**:实测 32→`SIGRTMIN`、33→`SIGRT_1`、34→`SIGRT_2`、35→`SIGRT_3`
+    (glibc 程序和 musl 程序完全一样)—— 跟 libc **用户态**的 `SIGRTMIN`(glibc=**34**、musl=**35**)不是一回事,
+    **别把 strace 里那个 `SIGRTMIN` 当成 34**。
     ⚠️ **Go 自己的信号表 `runtime/sigtab_linux_generic.go:42-44` 用的是 glibc 的叫法**
     (32 那行注 `SIGCANCEL`、33 那行注 `SIGSETXID`,只有 34 那行注了 "musl SIGSYNCCALL")
     —— **别拿它当 musl 的权威**。
