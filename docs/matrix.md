@@ -9,21 +9,21 @@
 > `**卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)**` / `Go runtime 兜底 exit(2)(内核丢弃了 SIGTERM)`),
 > 所以对着 artifact 逐行核对是能对上的(除下面点名的两列外)。
 >
-> 2027-01-02 本机复跑了一遍 `poc/compare.sh` 校对:版本号、退出码、
+> 2027-01-02 本机复跑了一遍 `poc/compare.sh`(全部 14 个变种)校对:版本号、退出码、
 > 「有/无 TERM handler」全部一致。两列对不上,而且**都是正常的**:
 >
 > - 「应用 NSpid 末位」列里 **≠1 的具体数字不固定**(实测 6~8)——
 >   同一个 `javahook` 容器,不同 CI 实跑分别给出 7 和 8;`rust` 那一格
 >   甚至给出过 6。稳定的只是「=1 还是 ≠1」这个**不变量**。
-> - 「stop 耗时」列的抖动上限 **0.4s**(本表 26 行,耗时列取 run 53274233684
+> - 「stop 耗时」列的抖动上限 **0.4s**(本表 30 行,耗时列取 run 53296929209
 >   那次 CI 实跑的值 —— 钉死某一次,不追「最新」:每次推送都会带出新实跑,
 >   追最新就永远追不上;
->   上限是逐行比对出来的,不是估的:本表里能跟旧实跑重叠的 **24 行**
->   (新增的 2 行 plain node 旧实跑里没有),exit code 与 handler 位**全部一致**;
+>   上限是逐行比对出来的,不是估的:本表里能跟**上一次**实跑(run 53274233684)重叠的 **26 行**
+>   (新增的 4 行 c/csig 旧实跑里没有),exit code 与 handler 位**全部一致**;
 >   secs 最大差分三档 —— **CI↔CI 0.1s**、**本机↔CI 0.3s**、**本机↔本机 0.4s**:
->   最近 5 次实跑(4 次 CI + 1 次本机)两两比是 0.1s,但跟**更早那次本机实跑**
->   (旧表)比差 0.3s —— 差在 **springboot 无 `--init`** 那一行
->   (旧表 0.4s vs 本表 0.1s),JVM 的退出时刻会抖。
+>   本次 CI(30 行)跟上次 CI 重叠的 26 行差 0.1s,跟同一天本机复跑(30 行)差 0.3s
+>   (差在 **python3 带 `--init`** 那一行),跟**更早那次本机实跑**(旧表)比差 0.4s
+>   —— 差在 **springboot 无 `--init`** 那一行(旧表 0.4s vs 本表 0.1s),JVM 的退出时刻会抖。
 >   所以上限取全部实跑里出现过的最大值 **0.4s**。
 
 ## 测法
@@ -38,8 +38,8 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 
 ## 实测矩阵
 
-> CI 实跑(`runtime-matrix.yml` → artifact `runtime-matrix`,run 53274233684),2027-01-02;
-> 2027-01-02 本机复跑 `poc/compare.sh`(`STOP_TIMEOUT=5`)校对,版本号/退出码/
+> CI 实跑(`runtime-matrix.yml` → artifact `runtime-matrix`,run 53296929209),2027-01-02;
+> 2027-01-02 本机复跑 `poc/compare.sh`(`STOP_TIMEOUT=5`,全部 14 个变种)校对,版本号/退出码/
 > 有无 TERM handler 全部一致,耗时列取上面那次 CI 实跑的值。
 > **应用 NSpid 末位** = 1 表示应用自己就是容器的 namespace init;
 > ≠1 表示前面挡着别的进程(init)→ 应用是普通进程。
@@ -49,10 +49,10 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 |---|---|---|---|---|---|---|---|---|
 | **php(cli-server)** | no | SIGTERM(默认) | **8.4.29** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **php(cli-server)** | yes | SIGTERM(默认) | **8.4.29** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **php(cli-server)** | no | SIGINT | **8.4.29** | 无 | 1 | 0.1s | 0 | 正常退出 ✓ |
-| **php(cli-server)** | yes | SIGINT | **8.4.29** | 无 | 7 | 0.1s | 0 | 正常退出 ✓ |
-| **php-fpm(FPM master)** | no | SIGTERM(默认) | **8.4.29** | 有 | 1 | 0.1s | 0 | 正常退出 ✓ |
-| **php-fpm(FPM master)** | yes | SIGTERM(默认) | **8.4.29** | 有 | 7 | 0.0s | 0 | 正常退出 ✓ |
+| **php(cli-server)** | no | SIGINT | **8.4.29** | 无 | 1 | 0.0s | 0 | 正常退出 ✓ |
+| **php(cli-server)** | yes | SIGINT | **8.4.29** | 无 | 7 | 0.0s | 0 | 正常退出 ✓ |
+| **php-fpm(FPM master)** | no | SIGTERM(默认) | **8.4.29** | 有 | 1 | 0.0s | 0 | 正常退出 ✓ |
+| **php-fpm(FPM master)** | yes | SIGTERM(默认) | **8.4.29** | 有 | 7 | 0.1s | 0 | 正常退出 ✓ |
 | **python3(默认)** | no | SIGTERM(默认) | **3.13.18** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **python3(默认)** | yes | SIGTERM(默认) | **3.13.18** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **java(纯 main)** | no | SIGTERM(默认) | **21.0.13.1** | 有 | 1 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
@@ -63,16 +63,20 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 | **springboot** | yes | SIGTERM(默认) | **21.0.13.1** | 有 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **rust** | no | SIGTERM(默认) | **1.98.1** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **rust** | yes | SIGTERM(默认) | **1.98.1** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **go** | no | SIGTERM(默认) | **1.23.12** | 有 | 1 | 0.1s | 2 | Go runtime 兜底 exit(2)(内核丢弃了 SIGTERM) |
+| **go** | no | SIGTERM(默认) | **1.23.12** | 有 | 1 | 0.0s | 2 | Go runtime 兜底 exit(2)(内核丢弃了 SIGTERM) |
 | **go** | yes | SIGTERM(默认) | **1.23.12** | 有 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **python3(+TERM handler)** | no | SIGTERM(默认) | **3.13.18** | 有 | 1 | 0.1s | 0 | 正常退出 ✓ |
+| **python3(+TERM handler)** | no | SIGTERM(默认) | **3.13.18** | 有 | 1 | 0.0s | 0 | 正常退出 ✓ |
 | **python3(+TERM handler)** | yes | SIGTERM(默认) | **3.13.18** | 有 | 7 | 0.1s | 0 | 正常退出 ✓ |
 | **go(+Notify 卡死)** | no | SIGTERM(默认) | **1.23.12** | 有 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **go(+Notify 卡死)** | yes | SIGTERM(默认) | **1.23.12** | 有 | 7 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **node(plain,无监听器)** | no | SIGTERM(默认) | **22.24.0** | 有 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **node(plain,无监听器)** | yes | SIGTERM(默认) | **22.24.0** | 有 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **node(plain,无监听器)** | yes | SIGTERM(默认) | **22.24.0** | 有 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **node(+TERM 卡死)** | no | SIGTERM(默认) | **22.24.0** | 有 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **node(+TERM 卡死)** | yes | SIGTERM(默认) | **22.24.0** | 有 | 7 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
+| **c(默认,无 handler)** | no | SIGTERM(默认) | **15.2.0** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
+| **c(默认,无 handler)** | yes | SIGTERM(默认) | **15.2.0** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **c(+TERM handler)** | no | SIGTERM(默认) | **15.2.0** | 有 | 1 | 0.0s | 0 | 正常退出 ✓ |
+| **c(+TERM handler)** | yes | SIGTERM(默认) | **15.2.0** | 有 | 7 | 0.1s | 0 | 正常退出 ✓ |
 
 **`NSpid` 末位这一列把判定标准直接可视化了**:无 `--init` 时是 **1**(应用就是容器的
 namespace init,受 PID-1 保护),加 `--init` 后变成 **≠1**(降为普通进程)。
@@ -81,7 +85,7 @@ namespace init,受 PID-1 保护),加 `--init` 后变成 **≠1**(降为普通进
 实测:带 `--init` 时容器里的 1 号是 `docker-init`,应用落在 6~8 号(**不是 2**);
 启动瞬间在容器里数 `/proc` 只剩 1、7、8 —— 2~6 号的进程在应用起来之前就退出了。
 稳定的是「=1 还是 ≠1」这个不变量:不同 CI 实跑里同一个 `javahook` 容器
-就分别给出过 7 和 8(`rust` 那一格还给出过 6),而**无 `--init` 的 13 行清一色是 1**。
+就分别给出过 7 和 8(`rust` 那一格还给出过 6),而**无 `--init` 的 15 行清一色是 1**。
 
 ### 两组对照把结论钉死
 
@@ -91,9 +95,12 @@ namespace init,受 PID-1 保护),加 `--init` 后变成 **≠1**(降为普通进
 |---|---|---|
 | **python3(默认)** | 5.1s → **137 卡住** ✗ | 0.0s → 143 ✓ |
 | **python3(+TERM handler)** | **0.1s → 0 正常退出** ✓ | 0.1s → 0 ✓ |
+| **C(默认,无 handler)** | 5.1s → **137 卡住** ✗ | 0.0s → 143 ✓ |
+| **C(+TERM handler)** | **0.0s → 0 正常退出** ✓ | 0.1s → 0 ✓ |
 
 **同一门语言、同一套镜像,只差几行代码,结果从「卡住」变成「优雅退出」。**
 → **决定权在写法,不在语言。**
+(C 这对尤其干净:**C 连运行时都没有**,那几行代码就是一个 `sigaction()`。)
 
 **B. 模式② 的三个独立实现**
 
@@ -278,6 +285,32 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 两条路殊途同归,但**修法不同**:模式② 要改 handler;plain node 那条要在**监听器里显式 `process.exit()`**,
 光「不监听」是不够的。
 
+### C 程序:连兜底都没有 —— handler 得自己写
+
+Go 撞上那条规则还有 `exit(2)` 兜底,Node 干脆卡住。
+**C 是最纯粹的那一档:它既没有运行时,libc 也不替它装 handler。**
+
+实测(`poc/c`,gcc 15.2.0 + musl 1.2.6-r9,`alpine:3`):
+
+| 掩码 | 值 | 含义 |
+|---|---|---|
+| `SigCgt` | `0x0000000000000000` | **一个 handler 都没装** |
+| `SigIgn` | `0x0000000000000000` | 也没忽略任何信号 |
+| `SigBlk` | `0x0000000000000000` | 没屏蔽任何信号 |
+
+→ 三个掩码**一个位都没有** —— SIGTERM 的处置就是内核的默认动作(终止)。
+当容器 PID 1 时,这条默认动作**第一发就被内核丢弃** → 只能等 SIGKILL → **卡满宽限期**。
+
+**这不是 musl 特有的**:在宿主 Debian 13(glibc 2.41)上编同一个程序复测,
+`SigCgt`/`SigIgn`/`SigBlk` **同样全是 0** —— 两套 libc 都不替程序装 handler,
+更没有「退出路径走不通时的兜底」(Go 的 `exit(2)`)。
+
+装上一个 `sigaction(SIGTERM, …)` 就翻盘(`poc/csig`):掩码变成
+`SigCgt=0x0000000000004000` —— **正好一个位**(bit 14 = SIGTERM),跟「只装了一个信号」完全对上。
+
+⚠️ **但装一个不等于全包**:`csig` 的 SIGINT / SIGHUP / SIGQUIT **照样卡**
+(那三个信号没有 handler → 还是模式①)。**handler 覆盖的是你装的那一个信号。**
+
 ## 各运行时的信号掩码(实测)
 
 > 直接读 `/proc/<pid>/status` 的 `SigCgt`/`SigIgn`/`SigBlk`(原始十六进制,**不带 `0x` 前缀**,
@@ -297,8 +330,10 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 | **bash** | INT, CHLD(屏蔽 CHLD) | 无 | ❌ 无 | 实测 |
 | **php** cli-server | INT | PIPE | ❌ 无 | 实测 `0x0000000000000002` |
 | **php-fpm** master | TERM, INT, USR1, USR2, CHLD, QUIT —— **没有 SIGHUP** | **PIPE** | ✅ 有 | 源码 `sapi/fpm/fpm/fpm_signals.c:208` + **实测** `SigCgt=0x0000000000014a06` / `SigIgn=0x0000000000001000` |
+| **C**(默认,gcc 15.2.0 + musl 1.2.6) | **无** —— 一个 handler 都不装 | 无 | ❌ 无 | **实测** `SigCgt=0x0000000000000000` / `SigIgn=0x0000000000000000` / `SigBlk=0x0000000000000000` |
+| **C**(+`sigaction(SIGTERM)`) | **TERM** | 无 | ✅ 有 | **实测** `SigCgt=0x0000000000004000` |
 
-> 2027-01-02 本机复测(node / php-fpm / rust / python3 / go / java / php 七个变种):
+> 2027-01-02 本机复测(node / php-fpm / rust / python3 / go / java / php / c / csig 九个变种):
 > 掩码与上表**逐位一致**,只有 node 的 `SigCgt` 上表原写成了 `0x0000000100004602`
 > —— 那个多出来的 `0x10000` 是抄串了(bit 32 是 Go runtime 的内部信号,Node 没有),
 > 实测应为 `0x0000000000004602`,已改正。
@@ -318,6 +353,9 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
   这跟下面「加 `--init` 之后 rust 的 SIGHUP→129 / SIGINT→130 / SIGQUIT→131」互相印证:
   要是 Rust 真把 QUIT 设成 `SIG_IGN`,`--init` 下也只会挂到超时被强杀(137),而不是 131。
 - **Python 额外忽略 SIGPIPE 和 SIGXFSZ** —— `signal.getsignal(SIGPIPE)` 返回 `SIG_IGN`。
+- **C 是三个掩码全空** —— `SigCgt`/`SigIgn`/`SigBlk` **一个位都没有**
+  (musl 实测;宿主 glibc 2.41 上复测同样是空)。**libc 不替程序装 handler**,
+  「不装」得由程序自己负责;装一个 SIGTERM 就是 `0x4000` —— **正好一个位**。
 - **Go 的 handler 覆盖面极广(25 个标准信号 + 信号 33(libc 内部号)+ 30 个实时信号,`SigCgt` 掩码共 56 位置位)**,
   但它的退出路径不是「优雅」而是 `exit(2)` 兜底。
 - **Go 的 56 位不是「25 + 31 个实时信号」** —— 拆开是 **25 个标准信号 + 信号 33 + 30 个实时信号(35~64)**:
@@ -361,7 +399,7 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 
 > `signal-sweep.yml` 实测(`docker stop --signal=X --timeout 5`,artifact `signal-sweep`),
 > 2026-12-31;2027-01-02 本机复跑 `poc/sweep.sh` 校对并补齐了 php-fpm / go / node / nodehook 四行,
-> 老行**一字未改**。
+> 2027-01-02 再补齐 **c / csig** 两行,老行**一字未改**。
 
 | 运行时 | --init | SIGTERM | SIGINT | SIGHUP | SIGQUIT |
 |---|---|---|---|---|---|
@@ -381,12 +419,23 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 | **node(+TERM 卡死)** | yes | **137 卡** | 130 | 129 | 131 |
 | **node(plain,无监听器)** ᴬ | no | **137 卡** | **137 卡** | **137 卡** | **137 卡** |
 | **node(plain,无监听器)** ᴬ | yes | 143 | 130 | 129 | 131 |
+| **C(默认,无 handler)** ᴮ | no | **137 卡** | **137 卡** | **137 卡** | **137 卡** |
+| **C(默认,无 handler)** ᴮ | yes | 143 | 130 | 129 | 131 |
+| **C(+TERM handler)** ᴮ | no | 0 | **137 卡** | **137 卡** | **137 卡** |
+| **C(+TERM handler)** ᴮ | yes | 0 | 130 | 129 | 131 |
 
 ᴬ 这两行对应 sweep 变种里的 **`node`**(plain,不注册任何监听器)——
 2027-01-02 起 `poc/sweep.sh` 的变种列表里加进了它,CI artifact `signal-sweep`
-从那次改动起也带上这两行(变种名 `node`),**已逐行核对**:artifact
-`signal-sweep`(run 53274233680;上一次带这两行的是 53270561423)与本表
-**64 格全部一致**;**2027-01-02 之前的 artifact 里没有**这两行,拿旧 artifact 对会对不上。
+从那次改动起也带上这两行(变种名 `node`)。
+**2027-01-02 之前的 artifact 里没有**这两行,拿旧 artifact 对会对不上。
+
+ᴮ 这四行对应 sweep 变种里的 **`c`** / **`csig`**(C 的一对)——
+2027-01-02 加进 `poc/sweep.sh` 的变种列表,CI artifact `signal-sweep`
+从 run 53296929155 起也带上这两行(变种名 `c` / `csig`);
+**在那之前的 artifact 里没有**这四行,拿旧 artifact 对会对不上。
+
+**已逐行核对**:artifact `signal-sweep`(run 53296929155)与本表 **80 格全部一致**
+(20 行 × 4 信号);上一次带 node 那两行的是 run 53274233680(再上次 53270561423)。
 其余各行同样都能在 artifact 里逐行对上。
 
 **这张表把结论从「SIGTERM」推广开了:**
@@ -407,6 +456,8 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 | **go 无 `--init`:四个都变成 exit 2** | Go 四个信号**都装了 handler**(信号递送得到),但它的退出路径是「复位 SIG_DFL 再 raise」→ 被丢弃 → 落到 `exit(2)` 兜底。**秒退,不卡**。⚠️ 唯独 **SIGQUIT 那一格是另一回事** —— Go 收 SIGQUIT 的既定行为就是 dump 全部 goroutine 栈再 exit(2),跟 PID-1 保护无关 |
 | **node(plain) 无 `--init`:连 SIGINT 都卡** | Node 装了 INT/TERM/USR1/SEGV(`SigCgt=0x4602`)—— 信号递送得到,但**默认退出路径是「复位 SIG_DFL 再 raise」** → 被丢弃 → 卡住(见上面那节)。跟上面 `node(+TERM 卡死)` 那两行**不是一回事**:那是有监听器且不退出的模式② |
 | **node(+TERM 卡死) 无 `--init`:四个全卡** | 装了 SIGTERM 监听器但 handler 里不退出 → 模式②。**加 `--init` 也救不了**(只有 TERM 那一列) |
+| **C(默认) 无 `--init`:四个全卡** | C 程序**一个 handler 都没装**(`SigCgt=0x0`,libc 也不替它装)→ 四个信号全是模式①,第一发就被内核丢弃 |
+| **C(+TERM handler) 无 `--init`:只有 SIGTERM 逃出** | 只给 **SIGTERM** 装了一个 handler → SIGTERM 递送得到、handler 里 `_exit(0)` → 0;**SIGINT/SIGHUP/SIGQUIT 仍然没装** → 还是模式① → 照样卡 |
 
 ### 实务上的结论
 
@@ -475,6 +526,13 @@ Rust std 不注册 SIGTERM handler → 默认动作=终止:
 - **当 namespace init → 内核按「没 handler 就丢弃」的规则把 SIGTERM 丢了 → 只能等 SIGKILL → 卡满超时** ✗
 
 > **「不装 handler」平时是优点,当 PID 1 反而是致命伤。**
+
+**C 比 Rust 还极端一档:连运行时都没有。**
+实测 C 程序(musl;宿主 glibc 2.41 上复测同样)启动时
+`SigCgt`/`SigIgn`/`SigBlk` **三个掩码全是 0** —— 既没有兜底(Go 的 `exit(2)`),
+也没有任何默认 handler。**handler 得自己写**:一个 `sigaction(SIGTERM, …)`
++ handler 里 `_exit(0)` 才翻盘 —— 而且**只覆盖你装的那一个信号**
+(SIGINT/SIGHUP/SIGQUIT 仍然是模式①,照样卡)。
 
 **3. Go 的信号递送得到,但它的退出方式不优雅。**
 

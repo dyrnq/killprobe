@@ -347,6 +347,8 @@ FPM 的信号表(`sapi/fpm/fpm/fpm_signals.c:208`):
 | **php cli-server** | `0x2` | INT | **会** ✗ |
 | **python3(默认)** | `0x2` | INT | **会** ✗ |
 | **bash** | `0x10002` | INT, CHLD(**无 TERM**) | **会** ✗ |
+| **C**(默认,gcc 15.2.0 + musl 1.2.6) | `0x0` | **无** —— 一个 handler 都不装 | **会** ✗ |
+| **C**(+`sigaction(SIGTERM)`) | `0x4000` | TERM | **不会** ✓ |
 
 **Rust 比 Go/Java 更危险** —— 看着反直觉但很直白:
 Rust std **不装** SIGTERM/INT/HUP/QUIT handler(它装的是 SIGSEGV/SIGBUS 做栈溢出保护,
@@ -354,6 +356,15 @@ Rust std **不装** SIGTERM/INT/HUP/QUIT handler(它装的是 SIGSEGV/SIGBUS 做
 **当 namespace init 时内核把信号丢了 → 只能等 SIGKILL → 卡满超时** ✗。
 
 > **「不装 handler」平时是优点(直接死),当 PID 1 反而成了致命伤。**
+
+**C 比 Rust 还极端一档 —— 它连运行时都没有。**
+实测 C 程序启动时 `SigCgt`/`SigIgn`/`SigBlk` **三个掩码全是 0**
+(musl;宿主 glibc 2.41 上复测同样是 0):**libc 不替程序装 handler**,
+也没有「退出路径走不通时的兜底」(Go 的 `exit(2)`)。
+→ SIGTERM 走默认动作(终止)→ 当 namespace init 时**第一发就被内核丢弃** → 卡满超时 ✗。
+装上一个 `sigaction(SIGTERM, …)` 就翻盘(掩码变成 `0x4000`,**正好一个位**):
+信号递送得到、handler 里 `_exit(0)` → 退出码 **0** ✓。
+⚠️ 但**只覆盖装的那一个信号**:SIGINT/SIGHUP/SIGQUIT 仍没装 handler → 照样卡(见 §7 的 sweep)。
 
 ⚠️ **别把「装了 handler」当成安全保证 —— node 就是反例(2027-01-02 实测推翻)。**
 
@@ -441,6 +452,8 @@ signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
 | **node 装了 TERM handler,当 namespace init 收 SIGTERM 照样卡** | **实测**(无 `--init` → 137 且进程仍在 `running`;带 `--init` → 143)+ **`SigCgt` 前后对比** `0x4602`→`0x0602`(bit 14 被清掉 = 处置已复位成 `SIG_DFL`)+ **源码**(Node v22.24.0 `src/node.cc:501` `RegisterSignalHandler(…, reset_handler=true)` → `sa.sa_flags = SA_RESETHAND`;`src/node.cc:184` `SignalExit` → `raise(signo)`)—— 「复位之后再 raise」这一步是**源码**,「重发那一发被 PID-1 保护丢弃」是**实测 + 内核规则**(`man 7 pid_namespaces`) |
 | node 的 SIGINT **递送得到**(装了 handler 的 namespace init 收得到) | **实测**(带监听器的 node 收到 SIGINT 后打印 `GOT-SIGINT-HANDLER-RAN` 并自行退出) |
 | Go 收 SIGQUIT → exit 2 是**它自己的既定行为**,与 PID-1 保护无关 | **实测**(stderr 里有 `SIGQUIT: quit` + 105 行 goroutine dump;加 `--init` 也是 2) |
+| C 程序启动时**一个 handler 都不装**(`SigCgt`/`SigIgn`/`SigBlk` 全空) | **实测**(`/proc/<pid>/status`:musl 1.2.6 容器里三个掩码全是 `0x0`;宿主 glibc 2.41 上复测同样是 `0x0`)—— **libc 不替程序装 handler**,也没有兜底 |
+| C 装 `sigaction(SIGTERM)` 后当容器 PID 1 不卡(退出码 0) | **实测**(掩码 `SigCgt=0x4000` —— 正好一个位;matrix 行 `c`/`csig`;sweep:`csig` 的 SIGTERM → 0,其余三个信号仍卡) |
 | nginx 有 SIGTERM handler | **实测反推**(它的容器退出码是 255 而非 0 → 没被优雅停过 → 反倒说明 dockerd 根本没停它) |
 
 完整实测数据见 [matrix.md 的掩码表](matrix.md#各运行时的信号掩码实测)。
