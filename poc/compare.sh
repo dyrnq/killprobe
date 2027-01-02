@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # compare.sh — 各运行时作为容器 PID 1 时的关停行为横向对比
 #
-# 对每个运行时 × {不带 --init / 带 --init} × {SIGTERM / SIGINT}:
+# 对每个运行时 × {不带 --init / 带 --init} × {默认 stop 信号 = SIGTERM}:
+#   ⚠️ 不是每个运行时都有第二种信号 —— 只有 php 额外加一组 SIGINT 变体
+#      (见下面的 EXTRA_SIGNAL),其余运行时只有默认信号这一条路径。
 #   1. 起容器,读**应用进程**的 NSpid 与 SigCgt
 #   2. docker stop --timeout N,测耗时与退出码
 #   3. 判定:143 = 优雅退出(SIGTERM 生效)  137 = 被 SIGKILL 强杀(卡住了)
@@ -123,9 +125,16 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
       done" 2>/dev/null | tr -d '\r')
     nspid=$(echo "$info" | sed -n 1p)
     handler=$(echo "$info" | sed -n 2p)
-    has_term=$(python3 -I -c "
-m=int('${handler:-0}',16)
+    # ⚠️ 探针失败(handler 为空 / 不是十六进制)必须记成「?」,不能记成「无」——
+    #    「无 handler」是个**有含义的结论**,读不到掩码和「确认没装」完全是两回事。
+    #    nspid / version 的兜底口径就是「?」,这里跟它们保持一致。
+    if [ -z "${handler//[[:space:]]/}" ]; then
+        has_term="?"
+    else
+        has_term=$(python3 -I -c "
+m=int('$handler',16)
 print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
+    fi
 
     # 实测运行时版本 —— probe 命令来自该变种的 VERSION 文件
     local probe version

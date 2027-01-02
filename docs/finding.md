@@ -131,7 +131,7 @@ TimeoutStopUSec=1min 30s
 两者叠加 → 容器全部变孤儿继续跑,`KillMode=process` 又保证 systemd 不会补刀 →
 **孤儿容器变成 systemd-shutdown 唯一的清理对象**。
 
-### 硬证据:5 个容器从来没被 dockerd 停过
+### 硬证据:4 个容器从来没被 dockerd 停过
 
 ```
 flakytest   ExitCode=255  FinishedAt=2026-12-31T07:14:29.828155202Z
@@ -300,14 +300,15 @@ SIGINT;而且官方 `php:8.4-cli` 镜像默认没启用 pcntl,那个容器里的
 
 ### 而且连「这个进程装了 SIGTERM handler」都不够 —— 得是**那个具体的信号**
 
-CI 实测(`poc/php-fpm/` 变体,FPM master 当容器 PID 1):
+CI 实测(`poc/php-fpm/` 变种,FPM master 当容器 PID 1;
+判定文案跟 `poc/sweep.sh` 的输出**逐字**一致,耗时/exit 取 CI artifact `signal-sweep`):
 
-| 信号 | exit | 判定 | 原因 |
-|---|---|---|---|
-| SIGTERM | 0 | 不卡 ✓ | FPM 装了 `sigaction(SIGTERM,…)` |
-| SIGINT | 0 | 不卡 ✓ | FPM 装了 |
-| SIGQUIT | 0 | 不卡 ✓ | FPM 装了 |
-| **SIGHUP** | **137** | **卡** ✗ | **FPM 没装 SIGHUP handler** → 默认动作=终止 → 被内核丢弃 |
+| 信号 | 耗时 | exit | 判定 | 原因 |
+|---|---|---|---|---|
+| SIGTERM | 0.0s | 0 | 自行退出 | FPM 装了 `sigaction(SIGTERM,…)` |
+| SIGINT | 0.0s | 0 | 自行退出 | FPM 装了 |
+| SIGQUIT | 0.0s | 0 | 自行退出 | FPM 装了 |
+| **SIGHUP** | **5.0s** | **137** | **被 SIGKILL 强杀(卡住)** | **FPM 没装 SIGHUP handler** → 默认动作=终止 → 被内核丢弃 |
 
 FPM 的信号表(`sapi/fpm/fpm/fpm_signals.c:208`):
 
@@ -324,7 +325,7 @@ FPM 的信号表(`sapi/fpm/fpm/fpm_signals.c:208`):
 
 实测掩码(2027-01-02 复跑):`SigCgt=0x0000000000014a06` / `SigIgn=0x0000000000001000`
 → 捕获的正是 TERM(bit14)、INT(bit1)、QUIT(bit2)、USR1(bit9)、USR2(bit11)、CHLD(bit16),
-**bit13(HUP)确实没置位** ✓ —— 源码预测与掩码、行为三者对上了。
+**bit0(HUP)确实没置位** ✓ —— 源码预测与掩码、行为三者对上了。
 
 **这条结论可以从源码预测,实测完全吻合** —— 是整套理论最强的一次验证:
 判据不是「这门语言支不支持」,不是「这个进程支不支持 SIGTERM」,

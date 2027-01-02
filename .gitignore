@@ -5,6 +5,8 @@ seed.img
 disk.qcow2
 console.log
 /matrix.md
+matrix.tsv
+sweep.tsv
 sd.log
 stdout.log
 after-reboot.txt

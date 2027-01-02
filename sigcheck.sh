@@ -4,7 +4,9 @@
 # 用法:
 #   ./sigcheck.sh <pid>              # 全部信号概览
 #   ./sigcheck.sh <pid> TERM         # 单信号判定
-#   ./sigcheck.sh <pid> TERM --ns    # 附带 PID namespace init 提示
+#
+# ⚠️ PID namespace init 的提示是**自动**加的(读 NSpid 末位判断),
+#    没有开关 —— 不需要(也不能)传什么 --ns 之类的参数。
 #
 # 判据 (/proc/<pid>/status):
 #   SigCgt  bit 置位  → 进程为该信号装了 handler (signal() / sigaction())

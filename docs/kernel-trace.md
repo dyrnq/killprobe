@@ -3,7 +3,7 @@
 > kernel v6.12(本机 `6.12.122+deb13-amd64` 同系列)
 > 行号对应 v6.12 tag。
 
-## 三个文件,一条链
+## 两个文件,三步链
 
 ```
 kernel/fork.c        ── 给 namespace init 打标记

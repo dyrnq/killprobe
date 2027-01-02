@@ -15,10 +15,14 @@
 > - 「应用 NSpid 末位」列里 **≠1 的具体数字不固定**(实测 6~8)——
 >   同一个 `javahook` 容器,不同 CI 实跑分别给出 7 和 8;`rust` 那一格
 >   甚至给出过 6。稳定的只是「=1 还是 ≠1」这个**不变量**。
-> - 「stop 耗时」列的抖动上限 **0.1s**(本表 26 行,取最新一次 CI 实跑的值;
+> - 「stop 耗时」列的抖动上限 **0.4s**(本表 26 行,取最新一次 CI 实跑的值;
 >   上限是逐行比对出来的,不是估的:本表里能跟旧实跑重叠的 **24 行**
->   (新增的 2 行 plain node 旧实跑里没有)跟另外 3 次 CI 实跑、本机复跑
->   两两比对,secs 最大差都是 0.1s,exit code 与 handler 位**全部一致**)。
+>   (新增的 2 行 plain node 旧实跑里没有),exit code 与 handler 位**全部一致**;
+>   secs 最大差分三档 —— **CI↔CI 0.1s**、**本机↔CI 0.3s**、**本机↔本机 0.4s**:
+>   最近 5 次实跑(4 次 CI + 1 次本机)两两比是 0.1s,但跟**更早那次本机实跑**
+>   (旧表)比差 0.3s —— 差在 **springboot 无 `--init`** 那一行
+>   (旧表 0.4s vs 本表 0.1s),JVM 的退出时刻会抖。
+>   所以上限取全部实跑里出现过的最大值 **0.4s**。
 
 ## 测法
 
@@ -282,7 +286,7 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 
 | 运行时 | 捕获(handler) | 忽略(SIG_IGN) | 有 TERM handler? | 来源 |
 |---|---|---|---|---|
-| **Go 1.23.12** | **25 个**:HUP, INT, QUIT, ILL, TRAP, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, **TERM**, STKFLT, CHLD, URG, XCPU, XFSZ, VTALRM, PROF, WINCH, IO, PWR, SYS | 无 | ✅ 有 | 实测 `0xfffffffd7fc1feff` |
+| **Go 1.23.12** | **25 个标准信号**:HUP, INT, QUIT, ILL, TRAP, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, **TERM**, STKFLT, CHLD, URG, XCPU, XFSZ, VTALRM, PROF, WINCH, IO, PWR, SYS(**另加 31 个实时信号**,掩码共 56 位) | 无 | ✅ 有 | 实测 `0xfffffffd7fc1feff` |
 | **node** 22.24.0 | INT, USR1, SEGV, **TERM** | PIPE, XFSZ | ✅ 有 | 实测 `0x0000000000004602` / `0x00000001001000` |
 | **Java** (corretto 21) | HUP, INT, **QUIT**, ILL, BUS, FPE, SEGV, USR2, PIPE, **TERM**, XFSZ | — | ✅ 有 | 实测 `0x0000000101005ccf` |
 | **socat** | …, **TERM**, … | — | ✅ 有 | 实测 `0x00000000000146ef` |
@@ -312,7 +316,8 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
   这跟下面「加 `--init` 之后 rust 的 SIGHUP→129 / SIGINT→130 / SIGQUIT→131」互相印证:
   要是 Rust 真把 QUIT 设成 `SIG_IGN`,`--init` 下也只会挂到超时被强杀(137),而不是 131。
 - **Python 额外忽略 SIGPIPE 和 SIGXFSZ** —— `signal.getsignal(SIGPIPE)` 返回 `SIG_IGN`。
-- **Go 的 handler 覆盖面极广(25 个)**,但它的退出路径不是「优雅」而是 `exit(2)` 兜底。
+- **Go 的 handler 覆盖面极广(25 个标准信号 + 31 个实时信号,`SigCgt` 掩码共 56 位置位)**,
+  但它的退出路径不是「优雅」而是 `exit(2)` 兜底。
 
 ## 信号维度:内核丢的不是「SIGTERM」,是**一整类**信号
 
@@ -435,7 +440,7 @@ Rust std 不注册 SIGTERM handler → 默认动作=终止:
 
 **3. Go 的信号递送得到,但它的退出方式不优雅。**
 
-实测 Go runtime 给 **25 个**信号都装了 handler(几乎全部,含 TERM/HUP/QUIT/USR1),
+实测 Go runtime 给 **25 个标准信号**(另加 31 个实时信号,`SigCgt` 掩码共 56 位置位)都装了 handler(几乎全部,含 TERM/HUP/QUIT/USR1),
 目的是支持 `os/signal.Notify`。但没订阅者时,TERM 这类走 `dieFromSignal`:
 
 ```go

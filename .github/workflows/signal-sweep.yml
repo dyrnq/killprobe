@@ -67,7 +67,12 @@ jobs:
           #   node(plain) Node 装了 TERM/INT handler,但默认退出路径是
           #            「把处置复位成 SIG_DFL 再 raise」→ 重发那一发被 PID-1
           #            保护丢弃 → **四个信号全卡**(带 --init 才是 143/130/129/131)
-          #   go      Go runtime 给 25 个信号都装了 handler → 信号**递送得到**,
+          #   nodehook  只注册了 SIGTERM 监听器而且故意不退出 → SIGTERM 是模式②;
+          #            SIGINT/SIGHUP/SIGQUIT 连 handler 都没装 → 模式①。
+          #            两种来路都卡 → 四个信号全卡(带 --init 时 SIGTERM 仍然卡,
+          #            其余三个是 130/129/131)
+          #   go      Go runtime 给 25 个标准信号(另加 31 个实时信号,掩码共 56 位)
+          #            都装了 handler → 信号**递送得到**,
           #            但退出路径是「复位 SIG_DFL 再 raise」→ 重发被丢弃 →
           #            落到 exit(2) 兜底 → **不卡**(2 ≠ 137);
           #            SIGQUIT 那格是 Go 的既定行为:dump 全部 goroutine 栈后 exit(2)
@@ -79,9 +84,10 @@ jobs:
             [java]="不卡 不卡 不卡 卡"
             [go]="不卡 不卡 不卡 不卡"
             [node]="卡 卡 卡 卡"
+            [nodehook]="卡 卡 卡 卡"
           )
           # sweep.tsv(7 列): 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时(秒) <TAB> exit <TAB> 判定
-          for rt in php php-fpm python rust java go node; do
+          for rt in php php-fpm python rust java go node nodehook; do
             i=0
             for sig in SIGTERM SIGINT SIGHUP SIGQUIT; do
               i=$((i+1))
@@ -109,7 +115,10 @@ jobs:
             [ "$init" = "yes" ] || continue
             [ "$method" = "stop" ] || continue
             # 模式② 变体(handler 故意卡住)本来就该卡,不参与这条断言
-            [ "$rt" = "nodehook" ] && continue
+            # ⚠️ 只排掉 nodehook 的 **SIGTERM** 那一格 —— nodehook 的
+            #    SIGINT/SIGHUP/SIGQUIT 并没有卡(带 --init 是 130/129/131),
+            #    把整个 nodehook 排掉就等于把这 3 格放过了。
+            [ "$rt" = "nodehook" ] && [ "$sig" = "SIGTERM" ] && continue
             # JVM 收到 SIGQUIT 只 dump 线程栈、**不退出**(kill -3 就是 jstack 的
             # 实现方式)→ 这是模式② 的另一个样本,同样不参与断言
             [ "$rt" = "java" ] && [ "$sig" = "SIGQUIT" ] && continue

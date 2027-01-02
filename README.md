@@ -269,10 +269,10 @@ PID 42     TERM (信号 15): HANDLED  → 有 handler(是否真退出要实测)
 | [`signal-semantics.yml`](.github/workflows/signal-semantics.yml) | 内核的 PID-1 保护(根因) | 否 | 秒级 |
 | [`systemd-shutdown-wait.yml`](.github/workflows/systemd-shutdown-wait.yml) | 把「会不会卡」的判定标准固化成测试 | 否 | 几分钟 |
 | [`live-restore.yml`](.github/workflows/live-restore.yml) | `live-restore` 让容器活过 `docker.service` 的停止 | 否 | 1 分钟 |
-| [`runtime-matrix.yml`](.github/workflows/runtime-matrix.yml) | 12 个变种的横向对比矩阵 | 否 | 十几分钟 |
-| [`signal-sweep.yml`](.github/workflows/signal-sweep.yml) | 信号 × 停止方式 全组合 | 否 | 几分钟 |
+| [`runtime-matrix.yml`](.github/workflows/runtime-matrix.yml) | 12 个变种的横向对比矩阵 | 否 | 3~4 分钟 |
+| [`signal-sweep.yml`](.github/workflows/signal-sweep.yml) | 信号 × 停止方式 全组合 | 否 | 4~5 分钟 |
 | [`systemd-services.yml`](.github/workflows/systemd-services.yml) | **systemd 服务维度**(KillMode / TimeoutStopSec / ExecStop) | 否 | 1 分钟 |
-| [`qemu-reboot.yml`](.github/workflows/qemu-reboot.yml) | **全套组合**(真 reboot,208 秒那种) | **是** | 几十分钟 |
+| [`qemu-reboot.yml`](.github/workflows/qemu-reboot.yml) | **全套组合**(真 reboot,208 秒那种) | **是** | 8~10 分钟 |
 
 前六个都在 `ubuntu-latest` 上原生可跑,零 VM。⑦ 用 QEMU + KVM 起一台最小 Debian,
 SSH 进去触发真关机,串口输出落文件直接抓 console。
@@ -336,6 +336,7 @@ SSH 进去触发真关机,串口输出落文件直接抓 console。
 | 目录 | 运行时 / 版本 | 基础镜像 | 预期(无 `--init`) |
 |---|---|---|---|
 | `poc/php/` | PHP **8.4** (cli-server SAPI) | `php:8.4-cli` | 137 卡住 |
+| `poc/php-fpm/` | PHP **8.4** (FPM master) | `php:8.4-fpm` | **0 优雅退出**(FPM 装了 SIGTERM handler) |
 | `poc/python/` | Python **3.13** (默认,无 handler) | `python:3.13-slim` | 137 卡住 |
 | `poc/pythonsig/` | Python **3.13** (+SIGTERM handler) | `python:3.13-slim` | **0 优雅退出** |
 | `poc/java/` | OpenJDK **21** (纯 main) | `eclipse-temurin:21-jdk` → `21-jre` | 143 优雅 |
@@ -347,6 +348,7 @@ SSH 进去触发真关机,串口输出落文件直接抓 console。
 | `poc/nodehook/` | Node **22** (+`process.on('SIGTERM')` 后卡死) | `node:22-alpine` | 137 卡住(模式②) |
 | `poc/node/` | Node **22** (plain,不注册监听器) | `node:22-alpine` | 137 卡住(默认退出路径「复位 `SIG_DFL` 再 raise」被 PID-1 保护丢弃) |
 | `poc/compare.sh` | 跑矩阵,输出 markdown 表格 + `matrix.tsv` | | |
+| `poc/sweep.sh` | 跑信号 × 停止方式 全组合,输出 markdown 表格 + `sweep.tsv` | | |
 
 每个变种目录里还有两处版本声明:
 
