@@ -223,6 +223,7 @@ PID 42     TERM (信号 15): HANDLED  → 有 handler(是否真退出要实测)
 | **Rust 1.98** | ❌ | **会** ✗ | 实测 |
 | **php cli-server** | ❌ | **会** ✗ | 实测 + 源码 |
 | **python3(默认)** | ❌ | **会** ✗ | 实测 |
+| **C(默认,一个 handler 都不装)** | ❌ | **会** ✗ | 实测(2027-01-02)—— 见下面那条注 |
 | **bash / sh** | ❌ | **会** ✗ | 实测 |
 
 > ⚠️ **node 那行是 2027-01-02 实测推翻的**:原表写「不会 ✓」,依据只是「它装了 SIGTERM handler」。
@@ -242,6 +243,11 @@ PID 42     TERM (信号 15): HANDLED  → 有 handler(是否真退出要实测)
 
 判据只有两条,所以**装一个 handler 就能翻盘** —— 见下面 PoC 里的 `pythonsig` 变体:
 同一门语言、同一套镜像,只差几行代码,结果从「卡住」变成「优雅退出」。
+
+> ⚠️ **C 也在这条规律里,而且更极端**:C **没有运行时**替你装信号 handler,
+> libc 启动时也不装 —— 实测 `poc/c` 的 `SigCgt`/`SigIgn`/`SigBlk` **三个掩码全是 0**
+> (宿主 glibc 2.41 上复测同样是 0)。所以「C 程序」不会像 Go/Java 那样自带兜底,
+> **handler 得自己写**:一个 `sigaction(SIGTERM, …)` 就够了(见 `poc/csig`)。
 
 ⚠️ **但「装了 handler」只是必要条件**。handler 装上了,**信号确实递送得到**,
 可进程**退不退出**还得看 handler 自己 —— plain node 就是反例:
@@ -269,7 +275,7 @@ PID 42     TERM (信号 15): HANDLED  → 有 handler(是否真退出要实测)
 | [`signal-semantics.yml`](.github/workflows/signal-semantics.yml) | 内核的 PID-1 保护(根因) | 否 | 秒级 |
 | [`systemd-shutdown-wait.yml`](.github/workflows/systemd-shutdown-wait.yml) | 把「会不会卡」的判定标准固化成测试 | 否 | 几分钟 |
 | [`live-restore.yml`](.github/workflows/live-restore.yml) | `live-restore` 让容器活过 `docker.service` 的停止 | 否 | 1 分钟 |
-| [`runtime-matrix.yml`](.github/workflows/runtime-matrix.yml) | 12 个变种的横向对比矩阵 | 否 | 3~4 分钟 |
+| [`runtime-matrix.yml`](.github/workflows/runtime-matrix.yml) | 14 个变种的横向对比矩阵 | 否 | 3~4 分钟 |
 | [`signal-sweep.yml`](.github/workflows/signal-sweep.yml) | 信号 × 停止方式 全组合 | 否 | 4~5 分钟 |
 | [`systemd-services.yml`](.github/workflows/systemd-services.yml) | **systemd 服务维度**(KillMode / TimeoutStopSec / ExecStop) | 否 | 1 分钟 |
 | [`qemu-reboot.yml`](.github/workflows/qemu-reboot.yml) | **全套组合**(真 reboot,208 秒那种) | **是** | 8~10 分钟 |
@@ -347,6 +353,8 @@ SSH 进去触发真关机,串口输出落文件直接抓 console。
 | `poc/gohook/` | Go **1.23** (+`signal.Notify` 后卡死) | `golang:1.23-alpine` → `alpine:3` | 137 卡住(模式②) |
 | `poc/nodehook/` | Node **22** (+`process.on('SIGTERM')` 后卡死) | `node:22-alpine` | 137 卡住(模式②) |
 | `poc/node/` | Node **22** (plain,不注册监听器) | `node:22-alpine` | 137 卡住(默认退出路径「复位 `SIG_DFL` 再 raise」被 PID-1 保护丢弃) |
+| `poc/c/` | C (**gcc 15 + musl libc**,一个 handler 都不装) | `alpine:3` | 137 卡住 |
+| `poc/csig/` | C (**gcc 15 + musl libc**,+`sigaction(SIGTERM)`) | `alpine:3` | **0 优雅退出** |
 | `poc/compare.sh` | 跑矩阵,输出 markdown 表格 + `matrix.tsv` | | |
 | `poc/sweep.sh` | 跑信号 × 停止方式 全组合,输出 markdown 表格 + `sweep.tsv` | | |
 
@@ -377,7 +385,7 @@ cd poc && ./compare.sh          # 全部运行时
 > 也不只是「有没有装 SIGTERM handler」。
 > SIGTERM 的默认动作本来就是终止,所以「没装 handler」平时是优点(直接死),
 > **当容器 PID 1 时反而是致命伤**:内核按 `man 7 pid_namespaces` 把第一发丢了(模式①)。
-> Rust / php / python / bash 属于这一类;Java(纯 main)/ Go / nginx / socat 不属于
+> Rust / php / python / bash / **C** 属于这一类;Java(纯 main)/ Go / nginx / socat 不属于
 > (Java 自己的 shutdown hook 卡住是另一种失败 —— 模式②)。
 > **但「装了 handler」也不等于「不会卡」—— node 是反例**:它装了 SIGTERM handler
 > (`SigCgt=0x4602`),退出路径却是「把处置复位成 `SIG_DFL` 再 raise」,
@@ -393,7 +401,7 @@ cd poc && ./compare.sh          # 全部运行时
 | `signal-semantics.yml` | 内核的 PID-1 保护(根因) | 否 |
 | `systemd-shutdown-wait.yml` | 把判定标准固化成测试(用仓库自己的镜像) | 否 |
 | `live-restore.yml` | live-restore 让容器活过 `docker.service` 的停止 | 否 |
-| `runtime-matrix.yml` | 12 个变种的横向对比矩阵 | 否 |
+| `runtime-matrix.yml` | 14 个变种的横向对比矩阵 | 否 |
 | `signal-sweep.yml` | 信号 × 停止方式 全组合 | 否 |
 | `systemd-services.yml` | **systemd 服务维度**(KillMode / TimeoutStopSec / ExecStop) | 否 |
 | `qemu-reboot.yml` | **QEMU guest 里完整复现主机重启卡顿 + 抓 console 日志** | 是 |

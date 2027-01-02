@@ -33,7 +33,8 @@ SIGNALS="${SIGNALS:-SIGTERM SIGINT SIGHUP SIGQUIT}"
 
 # 扫描用的变种:覆盖「无 handler」「有 handler」「模式②」三类
 #   node(plain) 单列:它装了 handler,但默认退出路径走不通 → 也是「卡」
-VARIANTS=(php php-fpm python rust java go node nodehook)
+#   c / csig 一对:同一门语言,只差一个 sigaction() → 用来对照模式①
+VARIANTS=(php php-fpm python rust java go node nodehook c csig)
 [ $# -gt 0 ] && VARIANTS=("$@")
 
 hr() { printf '%s\n' ""; }

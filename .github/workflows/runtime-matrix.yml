@@ -10,9 +10,10 @@ name: runtime-matrix
 #   运行时  ×  {不带 --init, 带 --init}  ×  {默认 stop 信号 = SIGTERM}
 #   (只有 php 额外加一组 SIGINT 变体 —— 不是每个运行时都有第二种信号)
 #
-# 覆盖(12 个变种,跟 poc/compare.sh 的 RUNTIMES 一一对应):
+# 覆盖(14 个变种,跟 poc/compare.sh 的 RUNTIMES 一一对应):
 #   php(cli-server) / php-fpm / python3 / java(纯 main) / javahook / springboot
 #   / rust / go / python3(+TERM handler) / go(+Notify 卡死) / node(plain) / node(+TERM 卡死)
+#   / C(默认,无 handler) / C(+TERM handler)
 
 on:
   push:
@@ -44,11 +45,11 @@ jobs:
             matrix.md
             matrix.tsv
 
-      - name: 断言 —— php/python/rust 在没有 --init 时会被强杀
+      - name: 断言 —— php/python/rust/c 在没有 --init 时会被强杀
         run: |
           set -uo pipefail
           fail=0
-          for rt in php python rust; do
+          for rt in php python rust c; do
             # matrix.tsv(8 列): runtime <TAB> init <TAB> signal <TAB> handler <TAB> nspid <TAB> secs(秒) <TAB> code <TAB> version
             # ⚠️ 必须带 $3(信号)过滤:php 有两组行(默认 SIGTERM + SIGINT),
             #    只按 $1/$2 过滤的话命中哪一行取决于行序 —— 行序一改,断言就悄悄换了对象。
@@ -62,7 +63,7 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          for rt in php php-fpm python java springboot rust go pythonsig node; do
+          for rt in php php-fpm python java springboot rust go pythonsig node c csig; do
             code=$(awk -F'\t' -v r="$rt" '$1==r && $2=="yes" && $3 ~ /^SIGTERM/ {print $7; exit}' matrix.tsv)
             echo "  $rt (带 --init) exit=$code"
             case "$code" in
@@ -83,6 +84,23 @@ jobs:
             *) echo "    ✗ 期望 0/143 —— 装了 handler 信号就递送得到,不该卡"; fail=1 ;;
           esac
           echo "  → 和 python3(默认)的 137 对照:同一门语言,只差一个 handler"
+          exit $fail
+
+      - name: 断言 —— C 装 handler 就从卡住变成优雅退出
+        run: |
+          set -uo pipefail
+          fail=0
+          # matrix.tsv 列序(8 列):runtime init signal handler nspid secs code version
+          #   $4 = 应用有 SIGTERM handler(有/无)  $7 = exit code
+          handler=$(awk -F'\t' '$1=="c" && $2=="no" && $3 ~ /^SIGTERM/ {print $4; exit}' matrix.tsv)
+          code=$(awk -F'\t' '$1=="c" && $2=="no" && $3 ~ /^SIGTERM/ {print $7; exit}' matrix.tsv)
+          echo "  C(默认,无 handler) (无 --init) handler=$handler exit=$code"
+          [ "$handler" = "无" ] || { echo "    ✗ 期望 无 —— C 程序一个 handler 都没装"; fail=1; }
+          [ "$code" = "137" ] || { echo "    ✗ 期望 137 —— 默认动作=终止的信号被 PID-1 保护丢弃"; fail=1; }
+          code=$(awk -F'\t' '$1=="csig" && $2=="no" && $3 ~ /^SIGTERM/ {print $7; exit}' matrix.tsv)
+          echo "  C(+TERM handler) (无 --init) exit=$code"
+          [ "$code" = "0" ] || { echo "    ✗ 期望 0 —— 装了 handler 信号递送得到,handler 里自己 exit(0)"; fail=1; }
+          echo "  → 同一门语言,只差一个 sigaction():C 没有运行时替你装 handler,得自己装"
           exit $fail
 
       - name: 断言 —— plain node:装了 handler 却照样卡(反例)
@@ -129,7 +147,7 @@ jobs:
           echo "    内核那条规则不适用,--init 也救不了,只能修 handler 本身"
           exit $fail
 
-      - name: 断言 —— 剩下 5 行也钉死(26 行全覆盖)
+      - name: 断言 —— 剩下 5 行也钉死(30 行全覆盖)
         run: |
           set -uo pipefail
           fail=0

@@ -7,9 +7,10 @@ name: signal-sweep
 #   停止方式: docker stop --signal=X --timeout N / docker kill / docker rm -f
 #   --init:  有 / 无
 #
-# 覆盖 8 个变种(跟 poc/sweep.sh 的 VARIANTS 列表一一对应):
+# 覆盖 10 个变种(跟 poc/sweep.sh 的 VARIANTS 列表一一对应):
 #   php / php-fpm / python / rust(没装该信号的 handler)、java / go(装了 handler)、
-#   node(plain:装了 handler 但默认退出路径走不通)、nodehook(模式②)。
+#   node(plain:装了 handler 但默认退出路径走不通)、nodehook(模式②)、
+#   c(没装 handler)/ csig(只装了 SIGTERM handler)。
 #
 # 顺带回答一个实务问题:「换个信号停」到底有没有用?比如 php 认 SIGINT 不认 SIGTERM,
 # 那把容器的 STOPSIGNAL 设成 SIGINT 是不是就绕过了?—— 本表会给出确切答案。
@@ -76,6 +77,12 @@ jobs:
           #            但退出路径是「复位 SIG_DFL 再 raise」→ 重发被丢弃 →
           #            落到 exit(2) 兜底 → **不卡**(2 ≠ 137);
           #            SIGQUIT 那格是 Go 的既定行为:dump 全部 goroutine 栈后 exit(2)
+          #   c       C 程序(以及 libc)启动时**一个 handler 都不装**
+          #            (实测 SigCgt/SigIgn/SigBlk 全是 0)→ 四个信号全是模式① → 全卡
+          #   csig    只用 sigaction() 装了 **SIGTERM** 一个信号
+          #            → SIGTERM 递送得到、handler 里 _exit(0) → 不卡;
+          #            SIGINT/SIGHUP/SIGQUIT 仍然没装 handler → 模式① → 还是卡
+          #            (装了 handler 的**只有那一个信号**,别以为装一个就全包了)
           declare -A EXPECT=(
             [php]="卡 不卡 卡 卡"
             [php-fpm]="不卡 不卡 卡 不卡"
@@ -85,9 +92,11 @@ jobs:
             [go]="不卡 不卡 不卡 不卡"
             [node]="卡 卡 卡 卡"
             [nodehook]="卡 卡 卡 卡"
+            [c]="卡 卡 卡 卡"
+            [csig]="不卡 卡 卡 卡"
           )
           # sweep.tsv(7 列): 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时(秒) <TAB> exit <TAB> 判定
-          for rt in php php-fpm python rust java go node nodehook; do
+          for rt in php php-fpm python rust java go node nodehook c csig; do
             i=0
             for sig in SIGTERM SIGINT SIGHUP SIGQUIT; do
               i=$((i+1))

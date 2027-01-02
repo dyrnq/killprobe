@@ -26,7 +26,7 @@ cd "$(dirname "$0")" || exit 1
 STOP_TIMEOUT="${STOP_TIMEOUT:-5}"
 REGISTRY="${REGISTRY:-killprobe}"
 
-RUNTIMES=(php php-fpm python java javahook springboot rust go pythonsig gohook node nodehook)
+RUNTIMES=(php php-fpm python java javahook springboot rust go pythonsig gohook node nodehook c csig)
 [ $# -gt 0 ] && RUNTIMES=("$@")
 
 # 每个运行时的附加 stop-signal 变体(用来复现 adminer 镜像的 STOPSIGNAL SIGINT)
@@ -48,6 +48,8 @@ declare -A APP_COMM=(
     [gohook]="sleep"
     [node]="node"
     [nodehook]="node"
+    [c]="sleep"
+    [csig]="sleep"
 )
 
 # 表格里显示的名字(比镜像 tag 直观)
@@ -64,6 +66,8 @@ declare -A DISPLAY_NAME=(
     [gohook]="go(+Notify 卡死)"
     [node]="node(plain,无监听器)"
     [nodehook]="node(+TERM 卡死)"
+    [c]="c(默认,无 handler)"
+    [csig]="c(+TERM handler)"
 )
 
 hr() { printf '%s\n' ""; }
