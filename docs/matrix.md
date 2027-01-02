@@ -15,16 +15,31 @@
 > - 「应用 NSpid 末位」列里 **≠1 的具体数字不固定**(实测 6~8)——
 >   同一个 `javahook` 容器,不同 CI 实跑分别给出 7 和 8;`rust` 那一格
 >   甚至给出过 6。稳定的只是「=1 还是 ≠1」这个**不变量**。
-> - 「stop 耗时」列的抖动上限 **0.4s**(本表 30 行,耗时列取 run 53296929209
+> - 「stop 耗时」列的抖动上限 **0.5s**(本表 30 行,耗时列取 run 53299322438
 >   那次 CI 实跑的值 —— 钉死某一次,不追「最新」:每次推送都会带出新实跑,
 >   追最新就永远追不上;
->   上限是逐行比对出来的,不是估的:本表里能跟**上一次**实跑(run 53274233684)重叠的 **26 行**
->   (新增的 4 行 c/csig 旧实跑里没有),exit code 与 handler 位**全部一致**;
->   secs 最大差分三档 —— **CI↔CI 0.1s**、**本机↔CI 0.3s**、**本机↔本机 0.4s**:
->   本次 CI(30 行)跟上次 CI 重叠的 26 行差 0.1s,跟同一天本机复跑(30 行)差 0.3s
->   (差在 **python3 带 `--init`** 那一行),跟**更早那次本机实跑**(旧表)比差 0.4s
->   —— 差在 **springboot 无 `--init`** 那一行(旧表 0.4s vs 本表 0.1s),JVM 的退出时刻会抖。
->   所以上限取全部实跑里出现过的最大值 **0.4s**。
+>   上限是逐行比对出来的,不是估的 —— 拿**三次 CI 实跑 + 一次本机复跑**的 30 行两两比:
+>   - **CI↔CI 0.5s**:跟**上一次**(run 53298632342)、**上上次**(53296929209)比,
+>     secs 最大差都落在 **php 无 `--init` 的 SIGINT** 那一行(0.5s vs 0.0s);
+>     exit code **30 行全一致**;handler 位只差 **php-fpm 带 `--init`** 那一行
+>     (有 vs 无)—— 那不是运行时差异,是下面记的探针 bug;
+>   - **CI↔本机 0.4s**:跟**同天本机复跑**(30 行,修好探针之后那轮)比,
+>     版本号、exit code 与 handler 位**全一致**;secs 最大差落在两行 ——
+>     **python3 无 `--init`**(5.1s vs 5.5s —— 宽限期走完才被强杀)、
+>     **rust 带 `--init`**(0.1s vs 0.5s);
+>   - **本机↔旧表 0.4s**:跟**更早那次本机实跑**重建的表(git 历史 `475915c` 那版,
+>     当时就是按本机复跑重建的,24 行)比,exit code 与 handler 位全一致;
+>     secs 最大差落在 **php 无 `--init` 的 SIGINT** 那一行(旧表 0.1s vs 本表 0.5s),
+>     另外 **springboot 无 `--init`** 差 0.3s(旧表 0.4s vs 本表 0.1s)—— JVM 的退出时刻会抖。
+>   - 所以上限取全部实跑里出现过的最大值 **0.5s**。
+>
+> - ⚠️ **2027-01-02 修掉一个探针 bug**:`poc/compare.sh` 原先按 `/proc` 的 **glob(字典序)**
+>   挑第一个 comm 匹配的进程 —— php-fpm 带 `--init` 时,master 和它的 pool worker
+>   **comm 都是 php-fpm**,字典序下 "12" 排在 "7" 前面 → 有时读到 worker
+>   (worker 的 `SigCgt` 里没有 TERM)→「有/无 TERM handler」那一格在 有/无 之间乱跳
+>   (两次 CI 实跑:一次读到 master(PID 7)→ 有,一次读到 worker(PID 10)→ 无),
+>   「应用 NSpid 末位」那一格也跟着跳(7 ↔ 10)。
+>   改成按 **PID 数值** 取最小 → 恒定是 master。修完后的实跑:有 / NSpid 7。
 
 ## 测法
 
@@ -38,7 +53,7 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 
 ## 实测矩阵
 
-> CI 实跑(`runtime-matrix.yml` → artifact `runtime-matrix`,run 53296929209),2027-01-02;
+> CI 实跑(`runtime-matrix.yml` → artifact `runtime-matrix`,run 53299322438),2027-01-02;
 > 2027-01-02 本机复跑 `poc/compare.sh`(`STOP_TIMEOUT=5`,全部 14 个变种)校对,版本号/退出码/
 > 有无 TERM handler 全部一致,耗时列取上面那次 CI 实跑的值。
 > **应用 NSpid 末位** = 1 表示应用自己就是容器的 namespace init;
@@ -47,35 +62,35 @@ docker stop --timeout 5 <name>           # 看耗时和退出码
 
 | 运行时 | --init | stop 信号 | 运行时版本 | 应用有 SIGTERM handler | 应用 NSpid 末位 | stop 耗时 | exit code | 判定 |
 |---|---|---|---|---|---|---|---|---|
-| **php(cli-server)** | no | SIGTERM(默认) | **8.4.29** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **php(cli-server)** | yes | SIGTERM(默认) | **8.4.29** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **php(cli-server)** | no | SIGINT | **8.4.29** | 无 | 1 | 0.0s | 0 | 正常退出 ✓ |
+| **php(cli-server)** | no | SIGTERM(默认) | **8.4.29** | 无 | 1 | 5.0s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
+| **php(cli-server)** | yes | SIGTERM(默认) | **8.4.29** | 无 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **php(cli-server)** | no | SIGINT | **8.4.29** | 无 | 1 | 0.5s | 0 | 正常退出 ✓ |
 | **php(cli-server)** | yes | SIGINT | **8.4.29** | 无 | 7 | 0.0s | 0 | 正常退出 ✓ |
 | **php-fpm(FPM master)** | no | SIGTERM(默认) | **8.4.29** | 有 | 1 | 0.0s | 0 | 正常退出 ✓ |
-| **php-fpm(FPM master)** | yes | SIGTERM(默认) | **8.4.29** | 有 | 7 | 0.1s | 0 | 正常退出 ✓ |
+| **php-fpm(FPM master)** | yes | SIGTERM(默认) | **8.4.29** | 有 | 7 | 0.0s | 0 | 正常退出 ✓ |
 | **python3(默认)** | no | SIGTERM(默认) | **3.13.18** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **python3(默认)** | yes | SIGTERM(默认) | **3.13.18** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **java(纯 main)** | no | SIGTERM(默认) | **21.0.13.1** | 有 | 1 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **java(纯 main)** | no | SIGTERM(默认) | **21.0.13.1** | 有 | 1 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **java(纯 main)** | yes | SIGTERM(默认) | **21.0.13.1** | 有 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **javahook** | no | SIGTERM(默认) | **21.0.13.1** | 有 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **javahook** | yes | SIGTERM(默认) | **21.0.13.1** | 有 | 8 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
 | **springboot** | no | SIGTERM(默认) | **21.0.13.1** | 有 | 1 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **springboot** | yes | SIGTERM(默认) | **21.0.13.1** | 有 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **rust** | no | SIGTERM(默认) | **1.98.1** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **rust** | yes | SIGTERM(默认) | **1.98.1** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **go** | no | SIGTERM(默认) | **1.23.12** | 有 | 1 | 0.0s | 2 | Go runtime 兜底 exit(2)(内核丢弃了 SIGTERM) |
-| **go** | yes | SIGTERM(默认) | **1.23.12** | 有 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **python3(+TERM handler)** | no | SIGTERM(默认) | **3.13.18** | 有 | 1 | 0.0s | 0 | 正常退出 ✓ |
+| **rust** | yes | SIGTERM(默认) | **1.98.1** | 无 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **go** | no | SIGTERM(默认) | **1.23.12** | 有 | 1 | 0.2s | 2 | Go runtime 兜底 exit(2)(内核丢弃了 SIGTERM) |
+| **go** | yes | SIGTERM(默认) | **1.23.12** | 有 | 7 | 0.3s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **python3(+TERM handler)** | no | SIGTERM(默认) | **3.13.18** | 有 | 1 | 0.2s | 0 | 正常退出 ✓ |
 | **python3(+TERM handler)** | yes | SIGTERM(默认) | **3.13.18** | 有 | 7 | 0.1s | 0 | 正常退出 ✓ |
 | **go(+Notify 卡死)** | no | SIGTERM(默认) | **1.23.12** | 有 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **go(+Notify 卡死)** | yes | SIGTERM(默认) | **1.23.12** | 有 | 7 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **node(plain,无监听器)** | no | SIGTERM(默认) | **22.24.0** | 有 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **node(plain,无监听器)** | yes | SIGTERM(默认) | **22.24.0** | 有 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **go(+Notify 卡死)** | yes | SIGTERM(默认) | **1.23.12** | 有 | 7 | 5.3s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
+| **node(plain,无监听器)** | no | SIGTERM(默认) | **22.24.0** | 有 | 1 | 5.0s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
+| **node(plain,无监听器)** | yes | SIGTERM(默认) | **22.24.0** | 有 | 7 | 0.2s | 143 | 优雅退出 ✓(SIGTERM 生效) |
 | **node(+TERM 卡死)** | no | SIGTERM(默认) | **22.24.0** | 有 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **node(+TERM 卡死)** | yes | SIGTERM(默认) | **22.24.0** | 有 | 7 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **c(默认,无 handler)** | no | SIGTERM(默认) | **15.2.0** | 无 | 1 | 5.1s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
-| **c(默认,无 handler)** | yes | SIGTERM(默认) | **15.2.0** | 无 | 7 | 0.0s | 143 | 优雅退出 ✓(SIGTERM 生效) |
-| **c(+TERM handler)** | no | SIGTERM(默认) | **15.2.0** | 有 | 1 | 0.0s | 0 | 正常退出 ✓ |
+| **node(+TERM 卡死)** | yes | SIGTERM(默认) | **22.24.0** | 有 | 7 | 5.2s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
+| **c(默认,无 handler)** | no | SIGTERM(默认) | **15.2.0** | 无 | 1 | 5.0s | 137 | **卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)** |
+| **c(默认,无 handler)** | yes | SIGTERM(默认) | **15.2.0** | 无 | 7 | 0.1s | 143 | 优雅退出 ✓(SIGTERM 生效) |
+| **c(+TERM handler)** | no | SIGTERM(默认) | **15.2.0** | 有 | 1 | 0.1s | 0 | 正常退出 ✓ |
 | **c(+TERM handler)** | yes | SIGTERM(默认) | **15.2.0** | 有 | 7 | 0.1s | 0 | 正常退出 ✓ |
 
 **`NSpid` 末位这一列把判定标准直接可视化了**:无 `--init` 时是 **1**(应用就是容器的
@@ -434,7 +449,7 @@ Go 撞上那条规则还有 `exit(2)` 兜底,Node 干脆卡住。
 从 run 53296929155 起也带上这两行(变种名 `c` / `csig`);
 **在那之前的 artifact 里没有**这四行,拿旧 artifact 对会对不上。
 
-**已逐行核对**:artifact `signal-sweep`(run 53296929155)与本表 **80 格全部一致**
+**已逐行核对**:artifact `signal-sweep`(run 53299322490)与本表 **80 格全部一致**
 (20 行 × 4 信号);上一次带 node 那两行的是 run 53274233680(再上次 53270561423)。
 其余各行同样都能在 artifact 里逐行对上。
 
