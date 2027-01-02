@@ -59,8 +59,13 @@ jobs:
           BG=""
           CHILD=""
           cleanup() {
-            [ -n "$CHILD" ] && sudo kill -9 "$CHILD" 2>/dev/null
-            [ -n "$BG" ] && kill "$BG" 2>/dev/null
+            # ⚠️ 每条都得带 `|| true`:
+            #    GitHub Actions 的 step shell 是 `bash -e {0}` —— errexit 在
+            #    EXIT trap 里**照样生效**。一条会失败的命令(比如进程早就死了,
+            #    kill 返回 1)就能让整个 step 以 1 退出,哪怕断言全过了。
+            #    (2027-01-02 就是这么红的:断言行打了 ✓,step 却 exit 1。)
+            [ -n "$CHILD" ] && sudo kill -9 "$CHILD" 2>/dev/null || true
+            [ -n "$BG" ] && kill "$BG" 2>/dev/null || true
             return 0
           }
           trap cleanup EXIT
@@ -112,8 +117,11 @@ jobs:
           BG=""
           CHILD=""
           cleanup() {
-            [ -n "$CHILD" ] && sudo kill -9 "$CHILD" 2>/dev/null
-            [ -n "$BG" ] && kill "$BG" 2>/dev/null
+            # ⚠️ 每条都得带 `|| true`(理由同上):
+            #    这一步里 CHILD 已经被本步骤的 SIGKILL 杀掉了,
+            #    cleanup 再 kill 一次必然失败(kill 返回 1)→ errexit → step 红。
+            [ -n "$CHILD" ] && sudo kill -9 "$CHILD" 2>/dev/null || true
+            [ -n "$BG" ] && kill "$BG" 2>/dev/null || true
             return 0
           }
           trap cleanup EXIT
@@ -148,9 +156,10 @@ jobs:
           INIT=""
           APP=""
           cleanup() {
-            [ -n "$APP" ] && sudo kill -9 "$APP" 2>/dev/null
-            [ -n "$INIT" ] && sudo kill -9 "$INIT" 2>/dev/null
-            [ -n "$BG" ] && kill "$BG" 2>/dev/null
+            # ⚠️ 每条都得带 `|| true`(理由同上)
+            [ -n "$APP" ] && sudo kill -9 "$APP" 2>/dev/null || true
+            [ -n "$INIT" ] && sudo kill -9 "$INIT" 2>/dev/null || true
+            [ -n "$BG" ] && kill "$BG" 2>/dev/null || true
             return 0
           }
           trap cleanup EXIT
