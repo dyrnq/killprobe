@@ -382,6 +382,26 @@ Rust std **不装** SIGTERM/INT/HUP/QUIT handler(它装的是 SIGSEGV/SIGBUS 做
 
 **Node 收到 SIGTERM 后把处置复位成了 `SIG_DFL` 再 raise** —— 而重发那一发,
 handler 已经是 `SIG_DFL` → **被 PID-1 保护丢弃** → 进程活着 → 卡住。
+
+这两步的出处是 Node 的源码(v22.24.0 `src/node.cc`):
+
+```c
+// src/node.cc:501   RegisterSignalHandler(int signal, sigaction_cb handler, bool reset_handler)
+  sa.sa_flags = reset_handler ? SA_RESETHAND : 0;   // ★ handler 被调用时,处置自动复位成 SIG_DFL
+
+// src/node.cc:666
+  RegisterSignalHandler(SIGINT,  SignalExit, true);   // reset_handler = true
+  RegisterSignalHandler(SIGTERM, SignalExit, true);
+
+// src/node.cc:184
+void SignalExit(int signo, siginfo_t* info, void* ucontext) {
+  ResetStdio();
+  raise(signo);   // ★ 此时处置已是 SIG_DFL → 普通进程走默认动作(终止),namespace init 被 PID-1 保护丢弃
+}
+```
+
+`SA_RESETHAND` 正是 `SigCgt` 里 bit 14 被清掉的原因 —— **实测和源码对上了**。
+
 跟 Go 的 `dieFromSignal`(`setsig(sig, _SIG_DFL); raise(sig)`)是**同一个套路**,
 区别只在 Go 后面还有 `exit(2)` 兜底,Node 没有 → **Go 秒退(退出码 2),Node 直接卡住**。
 
@@ -416,7 +436,7 @@ signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
 | `php:8.4-cli` 镜像默认没启用 pcntl | **实测** `function_exists("pcntl_signal")` → `bool(false)` |
 | Java 装了 TERM/INT/HUP/**QUIT**(共 11 个:含 ILL/BUS/FPE/SEGV/USR2/PIPE/XFSZ) | **实测掩码** `SigCgt=0x101005ccf`(QUIT 对应 bit 2 置位);JVM 的信号表没直接读源码 |
 | Java 收 SIGQUIT 后**不退出** | **实测**(signal-sweep:java + SIGQUIT → 137,加 `--init` 也一样)→ 是**模式②**,不是内核丢信号 |
-| **node 装了 TERM handler,当 namespace init 收 SIGTERM 照样卡** | **实测**(无 `--init` → 137 且进程仍在 `running`;带 `--init` → 143)+ **`SigCgt` 前后对比** `0x4602`→`0x0602`(bit 14 被清掉)→ Node 复位成 `SIG_DFL` 再 raise,重发那一发被 PID-1 保护丢弃 |
+| **node 装了 TERM handler,当 namespace init 收 SIGTERM 照样卡** | **实测**(无 `--init` → 137 且进程仍在 `running`;带 `--init` → 143)+ **`SigCgt` 前后对比** `0x4602`→`0x0602`(bit 14 被清掉 = 处置已复位成 `SIG_DFL`)+ **源码**(Node v22.24.0 `src/node.cc:501` `RegisterSignalHandler(…, reset_handler=true)` → `sa.sa_flags = SA_RESETHAND`;`src/node.cc:184` `SignalExit` → `raise(signo)`)—— 「复位之后再 raise」这一步是**源码**,「重发那一发被 PID-1 保护丢弃」是**实测 + 内核规则**(`man 7 pid_namespaces`) |
 | node 的 SIGINT **递送得到**(装了 handler 的 namespace init 收得到) | **实测**(带监听器的 node 收到 SIGINT 后打印 `GOT-SIGINT-HANDLER-RAN` 并自行退出) |
 | Go 收 SIGQUIT → exit 2 是**它自己的既定行为**,与 PID-1 保护无关 | **实测**(stderr 里有 `SIGQUIT: quit` + 105 行 goroutine dump;加 `--init` 也是 2) |
 | nginx 有 SIGTERM handler | **实测反推**(它的容器退出码是 255 而非 0 → 没被优雅停过 → 反倒说明 dockerd 根本没停它) |

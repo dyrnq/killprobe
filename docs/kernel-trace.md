@@ -164,7 +164,7 @@ SigCgt: 00000000000004ec     → QUIT, ILL, BUS, FPE, SEGV
 | 它有 SIGTERM handler 吗 | `SigCgt` | **bit 14**(`0x4000`)置位 = 有 |
 | 它显式忽略 SIGTERM 吗 | `SigIgn` | bit 14 置位 = 忽略 |
 | SIGTERM 被屏蔽了吗 | `SigBlk` | bit 14 置位 = 屏蔽 |
-| 它卡在 IO 里吗 | `State` | `D` = uninterruptible,信号会挂起 |
+| 它卡在 IO 里吗 | `State` | `D` = uninterruptible,信号会 pending 到进程离开 D 状态才被处理 |
 
 NSpid 是**从外到内**列出该进程在每一层 PID namespace 里的 PID:
 

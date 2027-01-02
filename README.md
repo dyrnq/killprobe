@@ -345,6 +345,7 @@ SSH 进去触发真关机,串口输出落文件直接抓 console。
 | `poc/go/` | Go **1.23** | `golang:1.23-alpine` → `alpine:3` | 2(Go 自己的兜底,见 docs) |
 | `poc/gohook/` | Go **1.23** (+`signal.Notify` 后卡死) | `golang:1.23-alpine` → `alpine:3` | 137 卡住(模式②) |
 | `poc/nodehook/` | Node **22** (+`process.on('SIGTERM')` 后卡死) | `node:22-alpine` | 137 卡住(模式②) |
+| `poc/node/` | Node **22** (plain,不注册监听器) | `node:22-alpine` | 137 卡住(默认退出路径「复位 `SIG_DFL` 再 raise」被 PID-1 保护丢弃) |
 | `poc/compare.sh` | 跑矩阵,输出 markdown 表格 + `matrix.tsv` | | |
 
 每个变种目录里还有两处版本声明:

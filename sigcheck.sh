@@ -20,7 +20,7 @@
 #     ④ 是 PID namespace 的 init 且没有 TERM handler → 内核直接丢弃
 #        (见 man 7 pid_namespaces;判据是 NSpid 字段最后一个数字 == 1)
 #
-# 信号 N 对应位 (N-1):SIGTERM = bit 14 = 0x4000,SIGINT = bit 2 = 0x2
+# 信号 N 对应位 (N-1):SIGTERM = bit 14 = 0x4000,SIGINT = bit 1 = 0x2
 
 set -uo pipefail
 
@@ -167,6 +167,8 @@ fi
 
 if [ "$state" = "D" ]; then
     echo
-    echo "  ⚠ State=D (uninterruptible sleep):信号会挂起,直到那个 syscall 返回才递送"
-    echo "    → 卡在 NFS/磁盘 IO 的进程,装没装 handler 都杀不掉"
+    echo "  ⚠ State=D (uninterruptible sleep):信号在 kill 时就已 pending(排队完成),"
+    echo "    只是要等进程离开 D 状态、那个 syscall 返回后才会被处理"
+    echo "    → D 状态一旦解除,信号照常按它自己的处置生效"
+    echo "    → 只有 D 状态长期不解除时,连 SIGKILL 也只能挂着 —— 进程无法被回收"
 fi

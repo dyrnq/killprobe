@@ -7,8 +7,8 @@ name: signal-sweep
 #   停止方式: docker stop --signal=X --timeout N / docker kill / docker rm -f
 #   --init:  有 / 无
 #
-# 覆盖 php / python / rust(无 handler)、java / go(有 handler)、nodehook(模式②)
-# 六类代表。
+# 覆盖 php / python / rust(无 handler)、java / go(有 handler)、node(plain:
+# 装了 handler 但默认退出路径走不通)、nodehook(模式②)六类代表。
 #
 # 顺带回答一个实务问题:「换个信号停」到底有没有用?比如 php 认 SIGINT 不认 SIGTERM,
 # 那把容器的 STOPSIGNAL 设成 SIGINT 是不是就绕过了?—— 本表会给出确切答案。
@@ -63,15 +63,19 @@ jobs:
           #            TERM/INT/USR1/USR2/CHLD/QUIT —— 但**没有 SIGHUP**
           #            → SIGHUP 默认动作=终止 → 当 namespace init 被内核丢弃 → 照样卡
           #            (同一个 PHP,换个 SAPI,结论相反 → 判据是「这个进程」不是「这门语言」)
+          #   node(plain) Node 装了 TERM/INT handler,但默认退出路径是
+          #            「把处置复位成 SIG_DFL 再 raise」→ 重发那一发被 PID-1
+          #            保护丢弃 → **四个信号全卡**(带 --init 才是 143/130/129/131)
           declare -A EXPECT=(
             [php]="卡 不卡 卡 卡"
             [php-fpm]="不卡 不卡 卡 不卡"
             [python]="卡 不卡 卡 卡"
             [rust]="卡 卡 卡 卡"
             [java]="不卡 不卡 不卡 卡"
+            [node]="卡 卡 卡 卡"
           )
           # sweep.tsv(7 列): 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时(秒) <TAB> exit <TAB> 判定
-          for rt in php php-fpm python rust java; do
+          for rt in php php-fpm python rust java node; do
             i=0
             for sig in SIGTERM SIGINT SIGHUP SIGQUIT; do
               i=$((i+1))

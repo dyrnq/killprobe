@@ -32,7 +32,8 @@ REGISTRY="${REGISTRY:-killprobe}"
 SIGNALS="${SIGNALS:-SIGTERM SIGINT SIGHUP SIGQUIT}"
 
 # 扫描用的变种:覆盖「无 handler」「有 handler」「模式②」三类
-VARIANTS=(php php-fpm python rust java go nodehook)
+#   node(plain) 单列:它装了 handler,但默认退出路径走不通 → 也是「卡」
+VARIANTS=(php php-fpm python rust java go node nodehook)
 [ $# -gt 0 ] && VARIANTS=("$@")
 
 hr() { printf '%s\n' ""; }
@@ -59,6 +60,7 @@ secs_of() {   # $1=毫秒
 verdict_of() {   # $1=exit code  $2=变种  $3=信号  $4=停止方式
     case "$1" in
         0)   echo "自行退出" ;;
+        129) echo "被 SIGHUP 杀掉" ;;
         130) echo "被 SIGINT 杀掉" ;;
         131) echo "被 SIGQUIT 杀掉" ;;
         132) echo "被 SIGILL 杀掉" ;;

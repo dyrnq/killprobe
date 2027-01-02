@@ -190,7 +190,40 @@ Node 的退出路径和 Go 的 `dieFromSignal` 是**同一个套路**:
 「没有监听器 → 把处置复位成 `SIG_DFL` → 再 raise 一次」。
 **而重发的那一次,handler 已经是 `SIG_DFL` → 内核按 PID-1 保护丢弃 → 进程活着。**
 
-这不是推断,是**实测出来的**。用 `SigCgt` 前后对比直接看到 Node 改了自己的处置:
+这条链有**三步**,得分开标证据 —— 别把三步都算成「实测」:
+
+| 步骤 | 证据 |
+|---|---|
+| 处置被复位成 `SIG_DFL` | **实测** —— `SigCgt` 前后对比,那个 bit 被清掉了 |
+| 复位之后再 raise 一次 | **源码** —— Node v22.24.0 `src/node.cc` |
+| 重发那一发被内核丢弃 | **实测 + 反推** —— 进程仍在 `running`(没死);带 `--init` 时同一段代码 → 143/130(默认动作生效)。依据 `man 7 pid_namespaces` |
+
+**源码**(`nodejs/node` v22.24.0):
+
+```c
+// src/node.cc:501
+void RegisterSignalHandler(int signal, sigaction_cb handler, bool reset_handler) {
+  ...
+  sa.sa_sigaction = handler;
+  sa.sa_flags = reset_handler ? SA_RESETHAND : 0;   // ★ 处置在 handler 被调用时自动复位成 SIG_DFL
+  ...
+}
+
+// src/node.cc:666
+  RegisterSignalHandler(SIGINT,  SignalExit, true);   // reset_handler = true
+  RegisterSignalHandler(SIGTERM, SignalExit, true);
+
+// src/node.cc:184
+void SignalExit(int signo, siginfo_t* info, void* ucontext) {
+  ResetStdio();
+  raise(signo);   // ★ 此时处置已是 SIG_DFL → 普通进程走默认动作(终止),namespace init 被 PID-1 保护丢弃
+}
+```
+
+`SA_RESETHAND` 是 POSIX 的「handler 被调用时把处置复位成 `SIG_DFL`」——
+所以 `SigCgt` 里那个 bit 被清掉**不是巧合**,正是这条源码路径。
+
+**实测**(`SigCgt` 前后对比,直接看到 Node 改了自己的处置):
 
 | 实验 | 发信号前 `SigCgt` | 发信号后 `SigCgt` | 结果 |
 |---|---|---|---|
@@ -259,6 +292,11 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 > 掩码与上表**逐位一致**,只有 node 的 `SigCgt` 上表原写成了 `0x0000000100004602`
 > —— 那个多出来的 `0x10000` 是抄串了(bit 32 是 Go runtime 的内部信号,Node 没有),
 > 实测应为 `0x0000000000004602`,已改正。
+>
+> ⚠️ 量 node 的掩码要**等它启动完**:实测容器刚起来几十毫秒内读到的是 `0x4402`
+> (少 bit9/SIGUSR1 —— Node 在 init 阶段先把 SIGUSR1 屏蔽掉,`src/node.cc:634`,
+> 那个 handler 稍后才装上),起来之后才是上表的 `0x4602`。
+> `poc/compare.sh` 里那个 `sleep 2` 就是为了避开这个竞态。
 
 几个容易看错的点:
 
@@ -297,9 +335,10 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 | **node(plain,无监听器)** ᴬ | no | **137 卡** | **137 卡** | **137 卡** | **137 卡** |
 | **node(plain,无监听器)** ᴬ | yes | 143 | 130 | 129 | 131 |
 
-ᴬ **这两行是 2027-01-02 本机补测的**,`poc/sweep.sh` 的变种列表里只有 `nodehook`
-(装了监听器但不退出的那个),**plain node 不在 CI 的 sweep artifact 里** —— 别拿 artifact
-跟这两行对,对不上是正常的。其余各行都能在 artifact `signal-sweep` 里逐行对上。
+ᴬ 这两行对应 sweep 变种里的 **`node`**(plain,不注册任何监听器)——
+2027-01-02 起 `poc/sweep.sh` 的变种列表里加进了它,CI artifact `signal-sweep`
+从本次改动起也带上这两行(变种名 `node`);**2027-01-02 之前的 artifact 里没有**,
+拿旧 artifact 跟这两行对会对不上。其余各行都能在 artifact `signal-sweep` 里逐行对上。
 
 **这张表把结论从「SIGTERM」推广开了:**
 
