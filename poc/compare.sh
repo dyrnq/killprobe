@@ -148,9 +148,16 @@ print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
     fi
 
     # 实测运行时版本 —— probe 命令来自该变种的 VERSION 文件
-    local probe version
+    local probe version raw
     probe=$(awk -F':' '/^probe:/{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2; exit}' "$RUNTIME/VERSION" 2>/dev/null)
-    version=$(docker exec "$name" sh -c "$probe" 2>&1 | grep -oE '[0-9]+(\.[0-9]+)*' | head -1)
+    raw=$(docker exec "$name" sh -c "$probe" 2>&1)
+    version=$(printf '%s' "$raw" | grep -oE '[0-9]+(\.[0-9]+)*' | head -1)
+    # ⚠️ 表里那列只留**第一串数字**,但 probe 的原始输出可能有好几行
+    #   (c 变种的 /toolchain.version 是「gcc 15.2.0」+「libc: musl-1.2.6-r9」两行)。
+    #   原样另存一份到 versions.txt,artifact 里能查全 —— 别让 musl 的版本
+    #   只活在文档的散文里(散文不带版本号来源,没法复核)。
+    printf '%s\t%s\t%s\n' "$RUNTIME" "${version:-?}" "$(printf '%s' "$raw" | tr '\t\n' '  ')" \
+        >> "${OUT_DIR}/versions.txt"
 
     # docker stop:测耗时和退出码
     local start end code secs running
@@ -244,6 +251,7 @@ if [ -z "${SKIP_BUILD:-}" ]; then
 fi
 
 : > "${OUT_DIR}/matrix.tsv"
+: > "${OUT_DIR}/versions.txt"
 echo
 echo "### 各运行时作为容器 PID 1 的关停行为"
 echo

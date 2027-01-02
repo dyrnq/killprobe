@@ -27,6 +27,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 记录工具链版本
+        run: |
+          {
+            echo "docker CLI: $(docker version --format '{{.Client.Version}}')"
+            echo "dockerd:   $(docker version --format '{{.Server.Version}}')"
+            echo "kernel:    $(uname -r)"
+          } | tee toolchain.txt
+
       - name: 跑扫描
         run: |
           set -uo pipefail
@@ -44,6 +52,7 @@ jobs:
           path: |
             sweep.md
             sweep.tsv
+            toolchain.txt
 
       - name: 断言 —— 卡不卡取决于「该信号有没有被程序装 handler」
         run: |

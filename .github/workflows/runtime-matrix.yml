@@ -27,6 +27,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 记录工具链版本
+        run: |
+          {
+            echo "docker CLI: $(docker version --format '{{.Client.Version}}')"
+            echo "dockerd:   $(docker version --format '{{.Server.Version}}')"
+            echo "kernel:    $(uname -r)"
+          } | tee toolchain.txt
+
       - name: 跑矩阵
         run: |
           set -uo pipefail
@@ -44,6 +52,8 @@ jobs:
           path: |
             matrix.md
             matrix.tsv
+            versions.txt
+            toolchain.txt
 
       - name: 断言 —— php/python/rust/c 在没有 --init 时会被强杀
         run: |

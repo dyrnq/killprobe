@@ -348,6 +348,11 @@ Go 撞上那条规则还有 `exit(2)` 兜底,Node 干脆卡住。
 
 实测(`poc/c`,gcc 15.2.0 + musl 1.2.6-r9,`alpine:3`):
 
+> ⚠️ `alpine:3` 是**滚动 tag** —— musl 的版本会随上游更新而变,gcc 的版本也可能动。
+> 上面这两个版本号是**实测那一次**的:CI 每次跑都会把探针的原始输出
+> (`/toolchain.version` 两行原样)记进 artifact 的 **`versions.txt`** ——
+> 表里「运行时版本」那一列只留第一串数字(gcc 的),musl 的版本查 `versions.txt`。
+
 | 掩码 | 值 | 含义 |
 |---|---|---|
 | `SigCgt` | `0x0000000000000000` | **一个 handler 都没装** |
