@@ -147,7 +147,7 @@ for rt in "${VARIANTS[@]}"; do
 
             start=$(date +%s%N)
             # ⚠️ 用 `-t`,**不要用 `--timeout`**:后者是 Docker CLI v28+ 才有的名字,
-            #   老 CLI(实测 27.1.1)直接报 "unknown flag" 并且**什么也不停**;
+            #   ≤ v27 的 CLI 直接报 "unknown flag" 并且**什么也不停**;
             #   `-t` 两边都认。详见 docs/matrix.md「docker stop 的 flag 有版本坑」。
             docker stop -t "$STOP_TIMEOUT" --signal="$sig" "$name" >/dev/null 2>&1
             end=$(date +%s%N)

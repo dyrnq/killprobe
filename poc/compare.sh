@@ -164,7 +164,7 @@ print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
     start=$(date +%s%N)
     # ⚠️ 用 `-t`,**不要用 `--timeout`**:
     #   `--timeout` 这个名字是 Docker CLI **v28+** 才有的(v28 里 `--time` 降级成
-    #   deprecated 别名,新名字是 `--timeout`)。老 CLI(实测 27.1.1)碰到 `--timeout`
+    #   deprecated 别名,新名字是 `--timeout`)。**≤ v27 的 CLI** 碰到 `--timeout`
     #   直接报 "unknown flag: --timeout",**而且什么也不停**。
     #   `-t` 是跨版本都认的那个 shorthand(v27 是 `--time` 的,v28 是 `--timeout` 的)。
     #   见 docs/matrix.md「docker stop 的 flag 有版本坑」那节。

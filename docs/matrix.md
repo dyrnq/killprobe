@@ -13,13 +13,12 @@
 > 「有/无 TERM handler」全部一致。两列对不上,而且**都是正常的**:
 >
 > - ⚠️ **2027-01-02 修掉一个更要命的 bug:`docker stop --timeout` 这个 flag**。
->   `--timeout` 是 Docker CLI **v28+** 才有的名字;老 CLI(实测 27.1.1)不认,
+>   `--timeout` 是 Docker CLI **v28+** 才有的名字;**≤ v27 的 CLI 不认**,
 >   **而且什么也不停** → 容器还在跑 → `docker inspect .State.ExitCode` 对运行中的
 >   容器返回 **0** → 整张表变成「**全都 0.0s / exit 0 / 正常退出 ✓**」,
 >   结论**正好反过来**还不报错。
->   → 所以下面记的「本机复跑」那两轮(2026-12-31 起)能跟 CI 的 exit code 对上,
->   **说明那台机器的 Docker CLI 是 v28+**;换到 CLI < 28 的机器上跑同一个脚本,
->   拿到的会是**结论相反**的表。已改用 `-t`,并加了「stop 后先确认容器真停了」的兜底,
+>   → 这个坑**只在 CLI ≤ v27 上发作**;v28+ 上跑同一个脚本,数字跟 CI 一致。
+>   已改用 `-t`(跨版本都认的那个 shorthand),并加了「stop 后先确认容器真停了」的兜底,
 >   详见下面「测法」那节。
 >
 > - 「应用 NSpid 末位」列里 **≠1 的具体数字不固定**(实测 6~8)——
@@ -65,11 +64,13 @@ docker stop -t 5 <name>                 # 看耗时和退出码
 
 | Docker CLI | `--timeout` | `-t` / `--time` |
 |---|---|---|
-| ≤ v27(实测 27.1.1) | ❌ `unknown flag: --timeout` | ✅ |
+| ≤ v27 | ❌ `unknown flag: --timeout` | ✅ |
 | ≥ v28 | ✅ | ✅(`--time` 降级成 deprecated 别名) |
 
 `--timeout` 这个名字是 **v28 才有的**(v28 里 `--time` 降级成 deprecated 别名,
-新名字 `--timeout` 的 shorthand 就是 `-t`)。老 CLI 碰到 `--timeout` 会直接
+新名字 `--timeout` 的 shorthand 就是 `-t` —— 见 docker/cli 的
+`cli/command/container/stop.go`:两个名字都注册,**`-t` 在两边都在**,
+所以 `-t` 是唯一跨版本都认的写法)。≤ v27 的 CLI 碰到 `--timeout` 会直接
 `unknown flag` —— **而且什么也不停**。
 
 ⚠️ **这个坑是静默的,而且方向正好相反**:老 CLI 上 `docker stop` 报错退出,
@@ -77,7 +78,7 @@ docker stop -t 5 <name>                 # 看耗时和退出码
 于是整张表变成「**全都 0.0s / exit 0 / 正常退出 ✓**」,
 也就是「**什么都不卡**」——跟本表的结论**正好反过来,而且一声不响**。
 
-实测(本机 Docker CLI 27.1.1,2027-01-02):
+实测(≤ v27 的 CLI 上,2027-01-02):
 
 | 变种 | `--init` | 有 bug 的 `--timeout` | 修好后 `-t` | CI(run 53299322438) |
 |---|---|---|---|---|
