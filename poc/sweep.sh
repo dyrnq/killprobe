@@ -60,6 +60,7 @@ secs_of() {   # $1=毫秒
 
 verdict_of() {   # $1=exit code  $2=变种  $3=信号  $4=停止方式
     case "$1" in
+        stop未生效) echo "**stop 未生效(容器仍在运行)—— 退出码不可信**" ;;
         0)   echo "自行退出" ;;
         129) echo "被 SIGHUP 杀掉" ;;
         130) echo "被 SIGINT 杀掉" ;;
@@ -133,9 +134,18 @@ for rt in "${VARIANTS[@]}"; do
             sleep 1
 
             start=$(date +%s%N)
-            docker stop --timeout "$STOP_TIMEOUT" --signal="$sig" "$name" >/dev/null 2>&1
+            # ⚠️ 用 `-t`,**不要用 `--timeout`**:后者是 Docker CLI v28+ 才有的名字,
+            #   老 CLI(实测 27.1.1)直接报 "unknown flag" 并且**什么也不停**;
+            #   `-t` 两边都认。详见 docs/matrix.md「docker stop 的 flag 有版本坑」。
+            docker stop -t "$STOP_TIMEOUT" --signal="$sig" "$name" >/dev/null 2>&1
             end=$(date +%s%N)
-            code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
+            # ⚠️ 容器还在跑 → ExitCode 读出来是 0(假的)。stop 没生效必须当场标出来,
+            #    否则这一行会显示成「0.0s / 0 / 自行退出」—— 跟真结论正好相反。
+            if [ "$(docker inspect "$name" --format '{{.State.Running}}' 2>/dev/null)" = "true" ]; then
+                code="stop未生效"
+            else
+                code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
+            fi
             row "$rt" "$init" "stop" "$sig" "$(secs_of $(( (end-start)/1000000 )))" "$code" "$(verdict_of "$code" "$rt" "$sig" "stop")"
 
             docker rm -f "$name" >/dev/null 2>&1

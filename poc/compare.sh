@@ -153,12 +153,30 @@ print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
     version=$(docker exec "$name" sh -c "$probe" 2>&1 | grep -oE '[0-9]+(\.[0-9]+)*' | head -1)
 
     # docker stop:测耗时和退出码
-    local start end code secs
+    local start end code secs running
     start=$(date +%s%N)
-    docker stop --timeout "$STOP_TIMEOUT" "$name" >/dev/null 2>&1
+    # ⚠️ 用 `-t`,**不要用 `--timeout`**:
+    #   `--timeout` 这个名字是 Docker CLI **v28+** 才有的(v28 里 `--time` 降级成
+    #   deprecated 别名,新名字是 `--timeout`)。老 CLI(实测 27.1.1)碰到 `--timeout`
+    #   直接报 "unknown flag: --timeout",**而且什么也不停**。
+    #   `-t` 是跨版本都认的那个 shorthand(v27 是 `--time` 的,v28 是 `--timeout` 的)。
+    #   见 docs/matrix.md「docker stop 的 flag 有版本坑」那节。
+    docker stop -t "$STOP_TIMEOUT" "$name" >/dev/null 2>&1
     end=$(date +%s%N)
     secs=$(( (end - start) / 1000000 ))
-    code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
+    # ⚠️ stop 失败必须**当场发现**,不能靠退出码:
+    #   `docker inspect .State.ExitCode` 对**还在运行**的容器返回 **0** ——
+    #   stop 一旦没生效(flag 不认 / daemon 报错),整张表就变成
+    #   「全都 0.0s / exit 0 / 正常退出 ✓」,**结论正好反过来,而且一声不响**。
+    #   实测:老 CLI 上 compare.sh 对 c/csig 四行全报「正常退出 ✓」,
+    #   而 CI 实跑同一批是 137 卡 / 143 / 0 / 0。
+    #   所以先确认容器真的停了,再读退出码。
+    running=$(docker inspect "$name" --format '{{.State.Running}}' 2>/dev/null)
+    if [ "$running" = "true" ]; then
+        code="stop未生效"
+    else
+        code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
+    fi
 
     local verdict
     # docker stop 只有三条出路:进程自己退(0)、被 stop 信号按默认动作杀掉(128+n)、
@@ -166,6 +184,7 @@ print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
     # ⚠️ 文案跟 docs/matrix.md 的「判定」列**逐字一致** —— 那张表是本脚本的输出,
     #    对不上就谈不上「由 CI 现算、可复现」。
     case "$code" in
+        stop未生效) verdict="**stop 未生效(容器仍在运行)—— 退出码不可信**" ;;
         0)   verdict="正常退出 ✓" ;;
         143) verdict="优雅退出 ✓(SIGTERM 生效)" ;;
         137) verdict="**卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)**" ;;
