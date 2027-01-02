@@ -363,14 +363,15 @@ Rust std **不装** SIGTERM/INT/HUP/QUIT handler(它装的是 SIGSEGV/SIGBUS 做
 | plain node 当 namespace init,收 SIGTERM | **卡住**(137)—— 进程仍在 `running` |
 | plain node 带 `--init`,`docker stop` | exit **143** —— 信号正常递送,默认动作=终止 |
 
-四个信号逐个扫过(`docker stop --timeout 5 --signal=X`),**不带 `--init` 全卡、带 `--init` 全秒退**:
+四个信号逐个扫过(`docker stop --timeout 5 --signal=X`;CI artifact `signal-sweep`,
+run 53274233680),**不带 `--init` 全卡、带 `--init` 全秒退**:
 
 | 信号 | 无 `--init` | 有 `--init` | 成因 |
 |---|---|---|---|
-| SIGTERM | **137 卡**(5.2s) | 143(0.1s) | 装了 handler → 复位 `SIG_DFL` 再 raise → 重发被丢 |
-| SIGINT | **137 卡**(5.2s) | 130(0.2s) | 同上 |
-| SIGHUP | **137 卡**(5.1s) | 129(0.2s) | **压根没装** handler → 第一发就被丢 |
-| SIGQUIT | **137 卡**(5.3s) | 131(0.2s) | 同上 |
+| SIGTERM | **137 卡**(5.0s) | 143(0.1s) | 装了 handler → 复位 `SIG_DFL` 再 raise → 重发被丢 |
+| SIGINT | **137 卡**(5.0s) | 130(0.1s) | 同上 |
+| SIGHUP | **137 卡**(5.0s) | 129(0.0s) | **压根没装** handler → 第一发就被丢 |
+| SIGQUIT | **137 卡**(5.1s) | 131(0.3s) | 同上 |
 
 直接证据是 `SigCgt` 的前后对比(node:22-alpine,当 namespace init):
 
