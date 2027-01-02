@@ -38,21 +38,62 @@ VARIANTS=(php php-fpm python rust java go nodehook)
 hr() { printf '%s\n' ""; }
 
 row() {
-    # $1=变种 $2=--init $3=方式 $4=信号 $5=耗时 $6=exit
-    printf '| %s | %s | %s | %s | %ss | %s |\n' "$1" "$2" "$3" "$4" "$5" "$6"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" \
+    # 参数顺序必须和下面表头的列序**一一对应**,否则表格会错位。
+    #   $1=变种 $2=--init $3=方式 $4=信号 $5=耗时(秒) $6=exit $7=判定
+    printf '| %s | %s | %s | %s | %ss | %s | %s |\n' \
+        "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}"
+    # 同一行再写一份机器可读的 TSV,给 CI 的断言用
+    # 列序(7 列):变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时(秒) <TAB> exit <TAB> 判定
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}" \
         >> "${OUT_DIR}/sweep.tsv"
 }
 
-verdict_of() {
+# 毫秒 → 「秒(一位小数)」。
+# ⚠️ (end-start) 是**纳秒**,除以 1e6 得到的是**毫秒** —— 直接用 "%ss" 打印
+#    会把 5123ms 显示成 "5123s",单位放大 1000 倍,整张表的耗时列就全是错的。
+secs_of() {   # $1=毫秒
+    printf '%d.%d' "$(( $1 / 1000 ))" "$(( $1 % 1000 / 100 ))"
+}
+
+verdict_of() {   # $1=exit code  $2=变种  $3=信号  $4=停止方式
     case "$1" in
         0)   echo "自行退出" ;;
         130) echo "被 SIGINT 杀掉" ;;
         131) echo "被 SIGQUIT 杀掉" ;;
         132) echo "被 SIGILL 杀掉" ;;
         133) echo "被 SIGTRAP 杀掉" ;;
-        137) echo "**被 SIGKILL 强杀(卡住)**" ;;
+        137)
+            # ⚠️ 137 有两种来路,别混为一谈:
+            #   · 方式=stop → 宽限期走完进程还活着 → **卡住**
+            #   · 方式=kill → docker kill 直接 SIGKILL → 秒退,压根没卡
+            if [ "$4" = "kill" ]; then
+                echo "被 SIGKILL 强杀(docker kill 直接强杀,秒退)"
+            else
+                echo "**被 SIGKILL 强杀(卡住)**"
+            fi
+            ;;
         143) echo "被 SIGTERM 杀掉" ;;
+        2)
+            # ⚠️ go 的 exit 2 有**两种**成因,别混为一谈:
+            #   · SIGQUIT → Go 的**既定行为**:收到就 dump 全部 goroutine 栈再 exit(2)
+            #     (实测 stderr 里有 "SIGQUIT: quit" + 一整片 goroutine dump)
+            #     → 与 PID-1 保护无关,加不加 --init 都是 2
+            #   · 其它信号且没有 --init → Go runtime 的兜底:
+            #     dieFromSignal 先带着自己的 handler raise 一次(信号递送得到),
+            #     再 setsig(SIG_DFL) 后重发 —— 重发那一发 handler 已是 SIG_DFL,
+            #     被内核按 PID-1 保护丢弃 → 落到 exit(2) 兜底
+            # 见 docs/matrix.md「go 的 exit 2」一节。
+            if [ "$2" = "go" ] && [ "$3" = "SIGQUIT" ]; then
+                echo "Go runtime 收到 SIGQUIT:dump 全部 goroutine 栈后 exit(2)(Go 的既定行为)"
+            elif [ "$2" = "go" ]; then
+                echo "Go runtime 兜底 exit(2)(内核丢弃了重发的 $3)"
+            else
+                echo "退出码 2"
+            fi
+            ;;
+        "")  echo "?" ;;
+        "(已删除)") echo "(容器已删除,强杀)" ;;
         *)   echo "退出码 $1" ;;
     esac
 }
@@ -72,7 +113,7 @@ done
 echo
 echo "### 信号 × 停止方式 全组合"
 echo
-echo '| 变种 | --init | 停止方式 | 信号 | 耗时 | exit | 判定 |'
+echo '| 变种 | --init | 停止方式 | 信号 | 耗时(秒) | exit | 判定 |'
 echo '|---|---|---|---|---|---|---|'
 
 for rt in "${VARIANTS[@]}"; do
@@ -85,14 +126,14 @@ for rt in "${VARIANTS[@]}"; do
             docker rm -f "$name" >/dev/null 2>&1
             args=(-d --name "$name")
             [ "$init" = "yes" ] && args+=(--init)
-            docker run "${args[@]}" "$image" >/dev/null 2>&1 || { row "$rt" "$init" "stop" "$sig" "?" "启动失败"; continue; }
+            docker run "${args[@]}" "$image" >/dev/null 2>&1 || { row "$rt" "$init" "stop" "$sig" "?" "?" "启动失败"; continue; }
             sleep 1
 
             start=$(date +%s%N)
             docker stop --timeout "$STOP_TIMEOUT" --signal="$sig" "$name" >/dev/null 2>&1
             end=$(date +%s%N)
             code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
-            row "$rt" "$init" "stop" "$sig" "$(( (end-start)/1000000 ))" "$code"
+            row "$rt" "$init" "stop" "$sig" "$(secs_of $(( (end-start)/1000000 )))" "$code" "$(verdict_of "$code" "$rt" "$sig" "stop")"
 
             docker rm -f "$name" >/dev/null 2>&1
         done
@@ -109,7 +150,7 @@ for rt in "${VARIANTS[@]}"; do
             docker kill --signal="$sig" "$name" >/dev/null 2>&1
             end=$(date +%s%N)
             code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
-            row "$rt" "$init" "kill" "$sig" "$(( (end-start)/1000000 ))" "$code"
+            row "$rt" "$init" "kill" "$sig" "$(secs_of $(( (end-start)/1000000 )))" "$code" "$(verdict_of "$code" "$rt" "$sig" "kill")"
             docker rm -f "$name" >/dev/null 2>&1
         done
 
@@ -123,14 +164,18 @@ for rt in "${VARIANTS[@]}"; do
         start=$(date +%s%N)
         docker rm -f "$name" >/dev/null 2>&1
         end=$(date +%s%N)
-        row "$rt" "$init" "rm -f" "SIGKILL" "$(( (end-start)/1000000 ))" "(已删除)"
+        row "$rt" "$init" "rm -f" "SIGKILL" "$(secs_of $(( (end-start)/1000000 )))" "(已删除)" "$(verdict_of "(已删除)" "$rt" "SIGKILL" "rm -f")"
     done
 done
 
 echo
 echo "读法:"
-echo "  137 = 被 SIGKILL 强杀 = 宽限期走完还活着 = 卡住了"
+echo "  137 = 被 SIGKILL 强杀 —— 出现在「stop」行 = 宽限期走完还活着 = **卡住了**;"
+echo "        出现在「kill」行 = docker kill 直接强杀,秒退,没卡"
 echo "  143/130/131 = 被对应信号正常杀掉 = 信号递送到了、程序响应了"
 echo "  0 = 程序自己退出(handler 里 exit(0))"
+echo
+echo "  耗时是秒(一位小数);机器可读的 TSV 见 sweep.tsv(7 列):"
+echo "    变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时(秒) <TAB> exit <TAB> 判定"
 echo
 echo "完整结果见 sweep.tsv / sweep.md"

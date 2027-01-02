@@ -65,13 +65,22 @@ declare -A DISPLAY_NAME=(
 hr() { printf '%s\n' ""; }
 
 row() {
-    # $1=runtime $2=init $3=signal $4=handler $5=nspid $6=secs $7=code $8=verdict $9=版本
-    printf '| %s | %s | %s | %s | %s | %ss | %s | %s | %s |\n' \
-        "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9"
+    # 参数顺序必须和下面**表头**的列序一一对应,否则表格会错位。
+    #   表头:运行时 | --init | stop 信号 | 运行时版本 | 有 TERM handler | NSpid 末位 | 耗时 | exit code | 判定
+    #   $1=显示名 $2=init $3=signal $4=版本 $5=handler $6=nspid $7=耗时(秒) $8=exit code $9=判定
+    # 每个位置都用 ${n:-} 兜底:调用点漏传参数时只会在那一格里显示空,
+    # 不会因为 set -u 触发 unbound variable 把整个脚本打断。
+    printf '| %s | %s | %s | %s | %s | %s | %ss | %s | %s |\n' \
+        "${1:-}" "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}" "${8:-}" "${9:-}"
     # 同一行再写一份机器可读的 TSV,给 CI 的断言用
     # (表格里用的是显示名,断言要按 key 匹配,所以另存一份)
+    # ⚠️ TSV 的列序跟表格**不一样**:version 放在**最后**一列。
+    #    断言那侧是按位置取列的(runtime-matrix.yml 取 $7 = code),
+    #    要动 TSV 的列序,必须同步改 workflow 里的 awk。
+    # 列序(8 列):runtime <TAB> init <TAB> signal <TAB> handler <TAB> nspid <TAB> secs <TAB> code <TAB> version
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$RUNTIME" "$2" "${3}" "$4" "$5" "$6" "$7" "$9" >> "${OUT_DIR}/matrix.tsv"
+        "$RUNTIME" "${2:-}" "${3:-}" "${5:-}" "${6:-}" "${7:-}" "${8:-}" "${4:-}" \
+        >> "${OUT_DIR}/matrix.tsv"
 }
 
 # --- 测单个组合 -------------------------------------------------------------
@@ -90,7 +99,7 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
     local err
     if ! err=$(docker run "${runargs[@]}" "$image" 2>&1 >/dev/null); then
         echo "  [$RUNTIME/$useinit/${signal:-默认}] docker run 失败: $err"
-        row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "启动失败" "?"
+        row "?" "$useinit" "${signal:-默认}" "?" "?" "?" "?" "?" "启动失败"
         return
     fi
 
@@ -130,19 +139,40 @@ print('有' if (m>>14)&1 else '无')" 2>/dev/null || echo '?')
     code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
 
     local verdict
+    # docker stop 只有三条出路:进程自己退(0)、被 stop 信号按默认动作杀掉(128+n)、
+    # 宽限期耗尽被 SIGKILL 强杀(137)。
+    # ⚠️ 文案跟 docs/matrix.md 的「判定」列**逐字一致** —— 那张表是本脚本的输出,
+    #    对不上就谈不上「由 CI 现算、可复现」。
     case "$code" in
-        0)   verdict="正常退出" ;;
+        0)   verdict="正常退出 ✓" ;;
         143) verdict="优雅退出 ✓(SIGTERM 生效)" ;;
-        137) verdict="**被 SIGKILL 强杀 ✗(卡住)**" ;;
+        137) verdict="**卡住 ✗(宽限期耗尽后被 SIGKILL 强杀)**" ;;
+        2)
+            # go 无 --init 时的 exit 2 不是异常,是 Go runtime 的兜底:
+            # dieFromSignal 里两次 raise 都没死(进程是 namespace init,
+            # 内核把默认动作=终止的信号丢了)→ 落到 exit(2)。
+            # 见 docs/matrix.md「go 的 exit 2」一节。
+            # ⚠️ 只有「无 --init」时才是这个原因:有 --init 时 go 是普通进程,
+            #    exit 2 就是 panic(Go 的 panic 也 exit 2)—— 那才是异常。
+            if [ "$RUNTIME" = "go" ] && [ "$useinit" = "no" ]; then
+                verdict="Go runtime 兜底 exit(2)(内核丢弃了 SIGTERM)"
+            else
+                verdict="**异常退出码 $code**"
+            fi
+            ;;
         *)   verdict="**异常退出码 $code**" ;;
     esac
-    if [ "$code" = "137" ] && [ "$secs" -ge $((STOP_TIMEOUT * 900)) ]; then
-        verdict="**超时后被 SIGKILL 强杀 ✗**"
+    # ⚠️ 137 有两种来路,别混为一谈:
+    #   · 宽限期耗尽 → 进程还活着 → **卡住**(关机被拖满整个宽限期)
+    #   · 进程此前就已被别的 SIGKILL 杀掉 → docker stop 秒回,根本不是「卡住」
+    # 用耗时区分:docker stop --timeout N,宽限期内不死就会耗掉 ~N 秒。
+    if [ "$code" = "137" ] && [ "$secs" -lt $((STOP_TIMEOUT * 900)) ]; then
+        verdict="**被 SIGKILL 强杀 ✗(宽限期没耗尽 —— 进程此前就已被强杀)**"
     fi
 
     row "${DISPLAY_NAME[$RUNTIME]:-$RUNTIME}" "$useinit" "${signal:-SIGTERM(默认)}" \
-        "$has_term" "${nspid:-?}" \
-        "$((secs / 1000)).$((secs % 1000 / 100))" "$code" "$verdict" "${version:-?}"
+        "${version:-?}" "$has_term" "${nspid:-?}" \
+        "$((secs / 1000)).$((secs % 1000 / 100))" "$code" "$verdict"
 
     # 异常退出码时把容器日志打出来(panic 之类)
     case "$code" in
@@ -183,7 +213,7 @@ for rt in "${RUNTIMES[@]}"; do
     RUNTIME="$rt"
     image="$REGISTRY/$rt"
     docker image inspect "$image" >/dev/null 2>&1 || {
-        row "$rt" "?" "?" "?" "?" "?" "?" "镜像不存在"; continue
+        row "$rt" "?" "?" "?" "?" "?" "?" "?" "镜像不存在"; continue
     }
 
     hr
@@ -201,6 +231,11 @@ echo
 echo "读法:"
 echo "  exit 143 = SIGTERM 生效,进程优雅退出"
 echo "  exit 137 = 宽限期耗尽后被 SIGKILL 强杀 —— 也就是「关机会卡住」"
+echo "  exit 2   = go 无 --init 时是 Go runtime 的兜底(内核丢弃了 SIGTERM),不是异常;"
+echo "             别的运行时 exit 2 是 panic(Go 的 panic 也 exit 2)"
 echo
 echo "  应用 NSpid 末位:1 = 应用就是容器的 namespace init(受 PID-1 保护)"
 echo "                  ≠1 = 有别的进程当 init(比如 docker-init),应用是普通进程"
+echo
+echo "  机器可读版本见 matrix.tsv(8 列):"
+echo "    runtime <TAB> init <TAB> signal <TAB> handler <TAB> nspid <TAB> secs <TAB> code <TAB> version"

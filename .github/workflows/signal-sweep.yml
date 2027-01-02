@@ -48,13 +48,17 @@ jobs:
           set -uo pipefail
           fail=0
           # 预期(无 --init, docker stop --signal=X):
-          #   卡   = 该信号默认动作=终止 **且** 程序没为它装 handler → 内核丢弃 → 137
-          #   不卡 = 程序为它装了 handler → 信号递送得到 → 进程正常结束
-          # 用 "卡"/"-" 表示。
+          #   卡   = 这个信号没能让进程退出(两种原因都算「卡」)
+          #          ① 模式①:该信号默认动作=终止 且 程序没为它装 handler
+          #             → 内核按 man 7 pid_namespaces 丢弃 → 137
+          #          ② 模式②:程序为它装了 handler,但 handler 不退出 → 137
+          #   不卡 = 信号递送到了,且程序按默认动作/自己的逻辑退出了
+          # 用 "卡"/"不卡" 表示。
           #   php     装了 SIGINT handler(JVM 之外 php cli-server 只装 INT 和 PIPE)
           #   python  装了 SIGINT handler(默认转 KeyboardInterrupt)
-          #   rust    一个 handler 都不装
-          #   java    JVM 装了 TERM/INT/HUP,但**没装 QUIT** → SIGQUIT 照样卡
+          #   rust    TERM/INT/HUP/QUIT 一个 handler 都不装
+          #   java    JVM 装了 TERM/INT/HUP/QUIT 等(实测 SigCgt=0x101005ccf),
+          #            但 **SIGQUIT 的 handler 只 dump 线程栈、不退出** → 模式② → 照样卡
           #   php-fpm FPM master 在 C 层装了 sigaction() 处理
           #            TERM/INT/USR1/USR2/CHLD/QUIT —— 但**没有 SIGHUP**
           #            → SIGHUP 默认动作=终止 → 当 namespace init 被内核丢弃 → 照样卡
@@ -66,7 +70,7 @@ jobs:
             [rust]="卡 卡 卡 卡"
             [java]="不卡 不卡 不卡 卡"
           )
-          # sweep.tsv: 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时 <TAB> exit
+          # sweep.tsv(7 列): 变种 <TAB> --init <TAB> 方式 <TAB> 信号 <TAB> 耗时(秒) <TAB> exit <TAB> 判定
           for rt in php php-fpm python rust java; do
             i=0
             for sig in SIGTERM SIGINT SIGHUP SIGQUIT; do
@@ -91,7 +95,7 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          while IFS=$'\t' read -r rt init method sig secs code; do
+          while IFS=$'\t' read -r rt init method sig secs code verdict; do
             [ "$init" = "yes" ] || continue
             [ "$method" = "stop" ] || continue
             # 模式② 变体(handler 故意卡住)本来就该卡,不参与这条断言
@@ -123,7 +127,7 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          while IFS=$'\t' read -r rt init method sig secs code; do
+          while IFS=$'\t' read -r rt init method sig secs code verdict; do
             [ "$method" = "kill" ] || continue
             echo "  $rt (--init=$init) kill exit=$code"
             [ "$code" = "137" ] || { echo "    ✗ 期望 137"; fail=1; }

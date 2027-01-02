@@ -46,7 +46,7 @@ jobs:
           set -uo pipefail
           fail=0
           for rt in php python rust; do
-            # matrix.tsv: runtime <TAB> init <TAB> signal <TAB> handler <TAB> nspid <TAB> secs <TAB> code
+            # matrix.tsv(8 列): runtime <TAB> init <TAB> signal <TAB> handler <TAB> nspid <TAB> secs(秒) <TAB> code <TAB> version
             code=$(awk -F'\t' -v r="$rt" '$1==r && $2=="no" {print $7; exit}' matrix.tsv)
             echo "  $rt (无 --init) exit=$code"
             [ "$code" = "137" ] || { echo "    ✗ 期望 137(被强杀)"; fail=1; }
