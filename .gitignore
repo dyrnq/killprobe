@@ -9,5 +9,7 @@ sd.log
 stdout.log
 after-reboot.txt
 *.class
-poc/target/
+# Maven 的构建产物在 poc/<变种>/target/ 下(不是 poc/target/),
+# 所以这里必须写不带斜杠的 target/ 才能盖住 —— 写成 poc/target/ 永远匹配不到。
+target/
 __pycache__/
