@@ -337,8 +337,10 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 
 ᴬ 这两行对应 sweep 变种里的 **`node`**(plain,不注册任何监听器)——
 2027-01-02 起 `poc/sweep.sh` 的变种列表里加进了它,CI artifact `signal-sweep`
-从本次改动起也带上这两行(变种名 `node`);**2027-01-02 之前的 artifact 里没有**,
-拿旧 artifact 跟这两行对会对不上。其余各行都能在 artifact `signal-sweep` 里逐行对上。
+从本次改动起也带上这两行(变种名 `node`),**已逐行核对**:artifact
+`signal-sweep`(run 53270561423)与本表 **64 格全部一致**;
+**2027-01-02 之前的 artifact 里没有**这两行,拿旧 artifact 对会对不上。
+其余各行同样都能在 artifact 里逐行对上。
 
 **这张表把结论从「SIGTERM」推广开了:**
 
