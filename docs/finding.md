@@ -322,6 +322,10 @@ FPM 的信号表(`sapi/fpm/fpm/fpm_signals.c:208`):
 
 **没有 SIGHUP。** 所以 FPM 容器虽然「有 SIGTERM handler」,换个 SIGHUP 去停照样卡死。
 
+实测掩码(2027-01-02 复跑):`SigCgt=0x0000000000014a06` / `SigIgn=0x0000000000001000`
+→ 捕获的正是 TERM(bit14)、INT(bit1)、QUIT(bit2)、USR1(bit9)、USR2(bit11)、CHLD(bit16),
+**bit13(HUP)确实没置位** ✓ —— 源码预测与掩码、行为三者对上了。
+
 **这条结论可以从源码预测,实测完全吻合** —— 是整套理论最强的一次验证:
 判据不是「这门语言支不支持」,不是「这个进程支不支持 SIGTERM」,
 而是「**这个进程为这个具体的信号装了 handler 没有**」。
@@ -334,9 +338,9 @@ FPM 的信号表(`sapi/fpm/fpm/fpm_signals.c:208`):
 
 | 运行时 | `SigCgt` | 捕获的信号 | 当容器 PID 1 会卡吗 |
 |---|---|---|---|
-| Java (corretto 21) | `0x101005ccf` | …, **TERM** | 不会 ✓ |
-| Go 1.23.1 | `0xfffffffd7fc1feff` | …, **TERM**, … | 不会 ✓ |
-| node | `0x100004602` | …, **TERM**, … | 不会 ✓ |
+| Java (corretto 21) | `0x101005ccf` | …, **TERM**, **QUIT**, … | 不会 ✓(但 SIGQUIT 卡,见 §8) |
+| Go 1.23.12 | `0xfffffffd7fc1feff` | …, **TERM**, … | 不会 ✓(退出码是 2) |
+| **node** | `0x4602` | …, **TERM**, … | **会** ✗ ← 见下面的「⚠️ 别把 node 归到『装了 handler 就安全』」 |
 | socat | `0x146ef` | …, **TERM**, … | 不会 ✓ |
 | **Rust 1.98.1** | `0x440` | BUS, SEGV | **会** ✗ |
 | **php cli-server** | `0x2` | INT | **会** ✗ |
@@ -349,6 +353,52 @@ Rust std **不装** SIGTERM/INT/HUP/QUIT handler(它装的是 SIGSEGV/SIGBUS 做
 **当 namespace init 时内核把信号丢了 → 只能等 SIGKILL → 卡满超时** ✗。
 
 > **「不装 handler」平时是优点(直接死),当 PID 1 反而成了致命伤。**
+
+⚠️ **别把「装了 handler」当成安全保证 —— node 就是反例(2027-01-02 实测推翻)。**
+
+原来这表里 node 那行写的是「不会 ✓」,依据只是「它装了 SIGTERM handler」。实测不成立:
+
+| 场景 | 结果 |
+|---|---|
+| plain node 当 namespace init,收 SIGTERM | **卡住**(137)—— 进程仍在 `running` |
+| plain node 带 `--init`,`docker stop` | exit **143** —— 信号正常递送,默认动作=终止 |
+
+四个信号逐个扫过(`docker stop --timeout 5 --signal=X`),**不带 `--init` 全卡、带 `--init` 全秒退**:
+
+| 信号 | 无 `--init` | 有 `--init` | 成因 |
+|---|---|---|---|
+| SIGTERM | **137 卡**(5.2s) | 143(0.1s) | 装了 handler → 复位 `SIG_DFL` 再 raise → 重发被丢 |
+| SIGINT | **137 卡**(5.2s) | 130(0.2s) | 同上 |
+| SIGHUP | **137 卡**(5.1s) | 129(0.2s) | **压根没装** handler → 第一发就被丢 |
+| SIGQUIT | **137 卡**(5.3s) | 131(0.2s) | 同上 |
+
+直接证据是 `SigCgt` 的前后对比(node:22-alpine,当 namespace init):
+
+```
+发信号前:  SigCgt: 0000000000004602     ← bit 14(SIGTERM)置位
+发 SIGTERM
+发信号后:  SigCgt: 0000000000000602     ← bit 14 被清掉,其余位(USR1/SEGV)不变
+```
+
+**Node 收到 SIGTERM 后把处置复位成了 `SIG_DFL` 再 raise** —— 而重发那一发,
+handler 已经是 `SIG_DFL` → **被 PID-1 保护丢弃** → 进程活着 → 卡住。
+跟 Go 的 `dieFromSignal`(`setsig(sig, _SIG_DFL); raise(sig)`)是**同一个套路**,
+区别只在 Go 后面还有 `exit(2)` 兜底,Node 没有 → **Go 秒退(退出码 2),Node 直接卡住**。
+
+顺带把「信号到底递送到了没有」也钉死了(用**有**监听器的 node):
+
+```
+node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.exit(0)})"
+当 namespace init,收 SIGINT → 容器日志:GOT-SIGINT-HANDLER-RAN
+```
+
+**handler 跑起来了 → 信号递送得到了 → 「没装 handler 就丢弃」这条规则不适用于它。**
+
+所以判定条件要写成完整的一句话:
+
+> **进程是 namespace init** + **它到「默认动作=终止」这条路走不通**
+> —— 要么压根没装 handler(内核丢弃第一发),
+> 要么它装了 handler 但把处置复位成 `SIG_DFL` 后重发(内核丢弃重发那一发)。
 
 Python 唯一比 php 强的地方:装 handler 只需一行
 
@@ -364,7 +414,11 @@ signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
 | php cli-server 只装 SIGINT + SIGPIPE | **源码** `sapi/cli/php_cli_server.c:2926` |
 | FPM master 装 TERM/INT/USR1/USR2/CHLD/QUIT,**没有 SIGHUP** | **源码** `sapi/fpm/fpm/fpm_signals.c:208` + **实测**(SIGHUP 确实卡) |
 | `php:8.4-cli` 镜像默认没启用 pcntl | **实测** `function_exists("pcntl_signal")` → `bool(false)` |
-| Java 装了 TERM/INT/HUP 但**没装 QUIT** | **实测反推**(QUIT 那个信号卡住 → 说明没装 handler);JVM 的信号表没直接读源码 |
+| Java 装了 TERM/INT/HUP/**QUIT**(共 11 个:含 ILL/BUS/FPE/SEGV/USR2/PIPE/XFSZ) | **实测掩码** `SigCgt=0x101005ccf`(QUIT 对应 bit 2 置位);JVM 的信号表没直接读源码 |
+| Java 收 SIGQUIT 后**不退出** | **实测**(signal-sweep:java + SIGQUIT → 137,加 `--init` 也一样)→ 是**模式②**,不是内核丢信号 |
+| **node 装了 TERM handler,当 namespace init 收 SIGTERM 照样卡** | **实测**(无 `--init` → 137 且进程仍在 `running`;带 `--init` → 143)+ **`SigCgt` 前后对比** `0x4602`→`0x0602`(bit 14 被清掉)→ Node 复位成 `SIG_DFL` 再 raise,重发那一发被 PID-1 保护丢弃 |
+| node 的 SIGINT **递送得到**(装了 handler 的 namespace init 收得到) | **实测**(带监听器的 node 收到 SIGINT 后打印 `GOT-SIGINT-HANDLER-RAN` 并自行退出) |
+| Go 收 SIGQUIT → exit 2 是**它自己的既定行为**,与 PID-1 保护无关 | **实测**(stderr 里有 `SIGQUIT: quit` + 105 行 goroutine dump;加 `--init` 也是 2) |
 | nginx 有 SIGTERM handler | **实测反推**(它的容器退出码是 255 而非 0 → 没被优雅停过 → 反倒说明 dockerd 根本没停它) |
 
 完整实测数据见 [matrix.md 的掩码表](matrix.md#各运行时的信号掩码实测)。
@@ -383,6 +437,11 @@ Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 ```
 
 实测:3 秒后进程仍存活,JVM 在跑 hook。
+
+⚠️ **别把 JVM 的 SIGQUIT 归到模式①**:JVM **装了** SIGQUIT handler
+(`SigCgt=0x101005ccf`,QUIT 对应 bit 2 置位),信号是**递送到了**的 ——
+只是那个 handler 的动作是「dump 线程栈」(`kill -3` 就是 `jstack` 的实现方式),
+**不退出** → 属于模式②,加 `--init` 也救不了。
 
 所以**「关机卡住」有两种独立模式**,修法完全不同 —— 见 README 的对照表。
 

@@ -30,6 +30,13 @@
 两条同时成立 → 内核按 `man 7 pid_namespaces` 丢弃 SIGTERM → 只有 SIGKILL 杀得掉
 → `systemd-shutdown` 必须干等满 `DefaultTimeoutStopSec`(默认 90s)。
 
+⚠️ 这两条是**充分条件,但不是必要条件**。「装了 handler」只保证**信号递送得到**,
+不保证**进程会退出** —— 实测 plain node 装了 SIGTERM handler,当容器 PID 1 时**照样卡**:
+它的退出路径是「把处置复位成 `SIG_DFL` 再 raise」,而重发那一发因为 handler 已是
+`SIG_DFL` 被 PID-1 保护丢弃 → 进程活着 → 卡满宽限期。
+完整判据是「**它到「默认动作=终止」这条路走不通**」,细节见
+[docs/matrix.md](docs/matrix.md#同一个内核规则的另一个受害者node而且它没有兜底所以直接卡住)。
+
 完整推导见 **[docs/finding.md](docs/finding.md)**(含 kernel v6.12 源码逐行链条)。
 
 ---
@@ -69,9 +76,12 @@ docker stop ──► SIGTERM ──► 等 N 秒 ──► SIGKILL
 | 运行时 | 无 `--init` 时 SIGTERM | SIGINT | SIGHUP | SIGQUIT |
 |---|---|---|---|---|
 | php | **137 卡** | 0 优雅 | **137 卡** | **137 卡** |
+| php-fpm | 0 优雅 | 0 | **137 卡** | 0 ← FPM master **唯独没有 SIGHUP handler**,只有那个信号会卡 |
 | python | **137 卡** | 130 | **137 卡** | **137 卡** |
 | rust | **137 卡** | **137 卡** | **137 卡** | **137 卡** |
-| java | 143 | 130 | 129 | **137 卡** ← JVM 没装 QUIT handler |
+| java | 143 | 130 | 129 | **137 卡** ← JVM **装了** QUIT handler,但它只 dump 线程栈、不退出(模式②) |
+| node | **137 卡** | **137 卡** | **137 卡** | **137 卡** ← TERM/INT:**装了** handler,但默认退出路径是「复位 SIG_DFL 再 raise」→ 被丢弃;HUP/QUIT:**压根没装** handler,第一发就被丢(2027-01-02 实测,四个信号全卡) |
+| go | 2 | 2 | 2 | 2 ← Go runtime 的 `exit(2)` 兜底(TERM/INT/HUP);**SIGQUIT 那一列是另一回事** —— Go 的既定行为就是 dump 全部 goroutine 栈后 exit(2) |
 
 → **「把容器的 STOPSIGNAL 换成 SIGHUP 来绕过」行不通**,一样卡。
 唯一有效的方向是**给程序装那个信号的 handler**,或者加 `--init`。
@@ -173,8 +183,19 @@ PID 3000  TERM (信号 15): DEFAULT  → 走内核默认动作
 
 PID 1     TERM (信号 15): BLOCKED  → 信号挂起,不递送
 
-  ⚠ 该进程是 PID namespace 的 init (NSpid= 1),但 TERM 被屏蔽了:
+  ⚠ 该进程是 PID namespace 的 init (NSpid=1),但 TERM 被屏蔽了:
     → 信号会「挂起待收」,不是被丢弃 —— systemd 就是这么干的(用 signalfd 取走)。
+```
+
+namespace init 的额外提示**按那个信号的判定分情况** —— 内核只递送它「已装 handler」的信号,
+所以对已经 HANDLED 的信号说「会被丢弃」是误导:
+
+```
+PID 42     TERM (信号 15): HANDLED  → 有 handler(是否真退出要实测)
+
+  ✓ 该进程是 PID namespace 的 init (NSpid=42 1),但它给 TERM 装了 handler:
+    → 内核对 namespace init 只递送「已装 handler」的信号,所以 TERM **递送得到**。
+    → 会不会退出取决于 handler 自己的逻辑(要实测才知道)。
 ```
 
 判定表:
@@ -195,27 +216,43 @@ PID 1     TERM (信号 15): BLOCKED  → 信号挂起,不递送
 | 运行时 | 有 SIGTERM handler | 当容器 PID 1 会卡吗 | 依据 |
 |---|---|---|---|
 | Java (corretto 21) | ✅ | 不会 ✓(但 shutdown hook 卡住会卡) | 实测 |
-| Go 1.23 | ✅ | 不会 ✓ | 实测 |
-| node | ✅ | 不会 ✓ | 实测 |
+| Go 1.23 | ✅ | 不会 ✓(退出码是 2,不是 143) | 实测 |
+| **node** | ✅ | **会** ✗ | **实测**(2027-01-02)—— 见下面那条注 |
 | nginx / sshd / socat / dockerd / containerd | ✅ | 不会 ✓ | 实测(nginx 为反推) |
-| **php-fpm** master | ✅ | 不会 ✓ | 源码 + 实测 |
+| **php-fpm** master | ✅ | 不会 ✓(但 SIGHUP 会卡 —— 它没有 SIGHUP handler) | 源码 + 实测 |
 | **Rust 1.98** | ❌ | **会** ✗ | 实测 |
 | **php cli-server** | ❌ | **会** ✗ | 实测 + 源码 |
 | **python3(默认)** | ❌ | **会** ✗ | 实测 |
 | **bash / sh** | ❌ | **会** ✗ | 实测 |
 
+> ⚠️ **node 那行是 2027-01-02 实测推翻的**:原表写「不会 ✓」,依据只是「它装了 SIGTERM handler」。
+> 实测(带 `--init` → exit 143;不带 `--init` → 卡满宽限期 → 137),并且 `SigCgt` 前后对比
+> 给出直接证据:`0x0000000000004602` → `0x0000000000000602` —— **bit 14 被清掉了**,
+> 说明 Node 收到 SIGTERM 后把处置复位成了 `SIG_DFL` 再 raise,**重发那一发被 PID-1 保护丢弃**
+> → 进程活着 → 卡住。**「装了 handler」不等于「能退出」。**
+> (TERM/INT/SIGHUP/SIGQUIT 四个信号逐个扫过,不带 `--init` **全是 137 卡**,
+> 带 `--init` 分别是 143/130/129/131 —— 同一个信号,差的就是这一条规则。)
+
 > Rust 比 Go/Java 更危险,看着反直觉但很直白:**「不装 handler」平时是优点(直接死),
 > 当 namespace init 反而成了致命伤。**
 >
 > (Rust 并非「一个 handler 都不装」—— 它装 SIGSEGV/SIGBUS 做栈溢出保护,
-> 并把 SIGPIPE 设成 SIG_IGN;只是恰好不装 TERM/INT/HUP/QUIT。)
+> 并把 SIGPIPE 设成 SIG_IGN —— 实测 `SigIgn=0x1000`,**只有 PIPE 一个**;
+> 只是恰好不装 TERM/INT/HUP/QUIT。)
 
 判据只有两条,所以**装一个 handler 就能翻盘** —— 见下面 PoC 里的 `pythonsig` 变体:
 同一门语言、同一套镜像,只差几行代码,结果从「卡住」变成「优雅退出」。
 
+⚠️ **但「装了 handler」只是必要条件**。handler 装上了,**信号确实递送得到**,
+可进程**退不退出**还得看 handler 自己 —— plain node 就是反例:
+它装了 SIGTERM handler,信号递送得到,可它的默认退出路径是「复位 SIG_DFL 再 raise」,
+重发那一发被丢弃 → 照样卡。**handler 里必须显式 `exit()`。**
+
 > Go 那行要留意:它**不会卡**,但退出码是 **2** 而不是 143 —— Go runtime 收到 TERM 后
 > 把 handler 复位成 SIG_DFL 再 raise,**内核按 PID-1 保护把这次 raise 丢了**,Go 于是走到
 > `exit(2)` 兜底。**这个 exit 2 本身就是「内核丢了 SIGTERM」的证据**,不是 Go 的怪癖。
+> ⚠️ 不过 **SIGQUIT 不算在内**:Go 收 SIGQUIT 的既定行为就是「dump 全部 goroutine 栈再 exit(2)」,
+> 跟 PID-1 保护无关(加 `--init` 也是 2)。
 > 细节见 [docs/matrix.md](docs/matrix.md)。
 >
 > 判定这两条条件的具体方法见 [137 到底意味着什么](#137-到底意味着什么) 那一节,
