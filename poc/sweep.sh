@@ -58,6 +58,18 @@ secs_of() {   # $1=毫秒
     printf '%d.%d' "$(( $1 / 1000 ))" "$(( $1 % 1000 / 100 ))"
 }
 
+# 等容器不再 running(上限 ~2s)。容器已经没了(inspect 报错)也算「不在 running」。
+#   用在 docker kill 之后 —— kill 是**发完信号就返回**,状态翻转成 exited 是异步的。
+wait_stopped() {   # $1=容器名
+    local i st
+    for i in $(seq 1 40); do
+        st=$(docker inspect "$1" --format '{{.State.Running}}' 2>/dev/null)
+        [ "$st" = "true" ] || return 0
+        sleep 0.05
+    done
+    return 1
+}
+
 verdict_of() {   # $1=exit code  $2=变种  $3=信号  $4=停止方式
     case "$1" in
         stop未生效) echo "**stop 未生效(容器仍在运行)—— 退出码不可信**" ;;
@@ -162,6 +174,12 @@ for rt in "${VARIANTS[@]}"; do
             start=$(date +%s%N)
             docker kill --signal="$sig" "$name" >/dev/null 2>&1
             end=$(date +%s%N)
+            # ⚠️ 等容器真的不 running 了再读退出码:`docker kill` 是**发完信号就返回**
+            #   (moby daemon/kill.go 的 killWithSignal 不等退出),容器状态翻转成
+            #   exited 是异步的 —— 紧接着读 .State.ExitCode 可能读到还没退干净的 **0**,
+            #   那一行就会显示成「0.0s / 0 / 自行退出」,把 SIGKILL 说成「自行退出」。
+            #   (实测 CI 里一直是 137,说明这个竞态平时不发作 —— 但它是**潜在**的 flake)
+            wait_stopped "$name"
             code=$(docker inspect "$name" --format '{{.State.ExitCode}}' 2>/dev/null)
             row "$rt" "$init" "kill" "$sig" "$(secs_of $(( (end-start)/1000000 )))" "$code" "$(verdict_of "$code" "$rt" "$sig" "kill")"
             docker rm -f "$name" >/dev/null 2>&1
