@@ -71,7 +71,7 @@ jobs:
           #            SIGINT/SIGHUP/SIGQUIT 连 handler 都没装 → 模式①。
           #            两种来路都卡 → 四个信号全卡(带 --init 时 SIGTERM 仍然卡,
           #            其余三个是 130/129/131)
-          #   go      Go runtime 给 25 个标准信号(另加 31 个实时信号,掩码共 56 位)
+          #   go      Go runtime 给 25 个标准信号(另加信号 33 + 30 个实时信号,掩码共 56 位)
           #            都装了 handler → 信号**递送得到**,
           #            但退出路径是「复位 SIG_DFL 再 raise」→ 重发被丢弃 →
           #            落到 exit(2) 兜底 → **不卡**(2 ≠ 137);

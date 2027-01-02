@@ -107,7 +107,7 @@ jobs:
           code=$(awk -F'\t' '$1=="go" && $2=="no" && $3 ~ /^SIGTERM/ {print $7; exit}' matrix.tsv)
           echo "  go (无 --init) exit=$code"
           [ "$code" = "2" ] || { echo "    ✗ 期望 2 —— Go runtime 兜底 exit(2)"; fail=1; }
-          echo "  → 2 ≠ 137:go 的信号**递送到了**(runtime 给 25 个标准信号 + 31 个实时信号都装了 handler),"
+          echo "  → 2 ≠ 137:go 的信号**递送到了**(runtime 给 25 个标准信号 + 信号 33 + 30 个实时信号都装了 handler),"
           echo "    只是退出路径「复位 SIG_DFL 再 raise」的重发被丢弃 → 落到 exit(2)"
           exit $fail
 

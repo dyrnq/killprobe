@@ -288,7 +288,7 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 
 | 运行时 | 捕获(handler) | 忽略(SIG_IGN) | 有 TERM handler? | 来源 |
 |---|---|---|---|---|
-| **Go 1.23.12** | **25 个标准信号**:HUP, INT, QUIT, ILL, TRAP, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, **TERM**, STKFLT, CHLD, URG, XCPU, XFSZ, VTALRM, PROF, WINCH, IO, PWR, SYS(**另加 31 个实时信号**,掩码共 56 位) | 无 | ✅ 有 | 实测 `0xfffffffd7fc1feff` |
+| **Go 1.23.12** | **25 个标准信号**:HUP, INT, QUIT, ILL, TRAP, ABRT, BUS, FPE, USR1, SEGV, USR2, PIPE, ALRM, **TERM**, STKFLT, CHLD, URG, XCPU, XFSZ, VTALRM, PROF, WINCH, IO, PWR, SYS + **信号 33**(libc 内部号)+ **30 个实时信号(35~64)**(掩码共 56 位;信号 32、34 未置位) | 无 | ✅ 有 | 实测 `0xfffffffd7fc1feff` |
 | **node** 22.24.0 | INT, USR1, SEGV, **TERM** | PIPE, XFSZ | ✅ 有 | 实测 `0x0000000000004602` / `0x00000001001000` |
 | **Java** (corretto 21) | HUP, INT, **QUIT**, ILL, BUS, FPE, SEGV, USR2, PIPE, **TERM**, XFSZ | — | ✅ 有 | 实测 `0x0000000101005ccf` |
 | **socat** | …, **TERM**, … | — | ✅ 有 | 实测 `0x00000000000146ef` |
@@ -318,8 +318,23 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
   这跟下面「加 `--init` 之后 rust 的 SIGHUP→129 / SIGINT→130 / SIGQUIT→131」互相印证:
   要是 Rust 真把 QUIT 设成 `SIG_IGN`,`--init` 下也只会挂到超时被强杀(137),而不是 131。
 - **Python 额外忽略 SIGPIPE 和 SIGXFSZ** —— `signal.getsignal(SIGPIPE)` 返回 `SIG_IGN`。
-- **Go 的 handler 覆盖面极广(25 个标准信号 + 31 个实时信号,`SigCgt` 掩码共 56 位置位)**,
+- **Go 的 handler 覆盖面极广(25 个标准信号 + 信号 33(libc 内部号)+ 30 个实时信号,`SigCgt` 掩码共 56 位置位)**,
   但它的退出路径不是「优雅」而是 `exit(2)` 兜底。
+- **Go 的 56 位不是「25 + 31 个实时信号」** —— 拆开是 **25 个标准信号 + 信号 33 + 30 个实时信号(35~64)**:
+  - **25 个标准信号** = 1~31 里 Go runtime 装了 handler 的那些;
+    没装的是 **KILL(9)** 和 **STOP(19)**(内核就不许装)、**CONT/TSTP/TTIN/TTOU(18、20~22)**
+    (Go 的信号表给这四个标了 `_SigDefault` → runtime 直接跳过)。
+  - **信号 33 不是实时信号**,是 **libc 内部保留的号**:glibc 叫 `SIGSETXID`、musl 叫 `SIGCANCEL`。
+    Go runtime 借它当「每线程系统调用」信号
+    (源码 `runtime/os_linux.go:18`:`sigPerThreadSyscall = _SIGRTMIN + 1`,而 `_SIGRTMIN = 0x20 = 32` → 就是 33),
+    并**自己**给它装了 handler。
+    **实测佐证**:用 `CGO_ENABLED=0` 编出来的**静态、不带 libc** 的 Go 二进制,掩码跟 `CGO_ENABLED=1` 的一模一样
+    (`0xfffffffd7fc1feff`)—— 说明 bit 32 是 **runtime** 装的,不是 musl 装的。
+  - **信号 32、34 未置位**:Go 的信号表(`runtime/sigtab_linux_generic.go:42-44`)把这两个标成 `_SigSetStack`
+    → runtime 不给它们装 handler。
+  - 实时信号**有几个**随 libc 变:musl **实测** `SIGRTMIN=35 SIGRTMAX=64` → **30 个**;
+    glibc 是 34~64 → 31 个(musl 的 32/33/34、glibc 的 32/33 都是 libc 内部号)。
+    **「31 个实时信号」是拿 glibc 的数套到 musl 的实测上 —— 错的。**
 
 ## 信号维度:内核丢的不是「SIGTERM」,是**一整类**信号
 
@@ -442,7 +457,7 @@ Rust std 不注册 SIGTERM handler → 默认动作=终止:
 
 **3. Go 的信号递送得到,但它的退出方式不优雅。**
 
-实测 Go runtime 给 **25 个标准信号**(另加 31 个实时信号,`SigCgt` 掩码共 56 位置位)都装了 handler(几乎全部,含 TERM/HUP/QUIT/USR1),
+实测 Go runtime 给 **25 个标准信号**、**信号 33**(libc 内部号,Go 借它做「每线程系统调用」信号)、**30 个实时信号(35~64)**都装了 handler(`SigCgt` 掩码共 56 位置位;信号 32、34 未置位),几乎全部标准信号都装,含 TERM/HUP/QUIT/USR1,
 目的是支持 `os/signal.Notify`。但没订阅者时,TERM 这类走 `dieFromSignal`:
 
 ```go
