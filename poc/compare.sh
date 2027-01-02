@@ -119,13 +119,20 @@ measure() {   # $1=image $2=container $3=init(yes/no) $4=signal
     #     「应用在容器 ns 里的 PID」→ 无 --init 时 =1,加 --init 时 !=1
     # ⚠️ 不能扫「所有非 init 的进程」——docker exec 自己会起一个 sh,
     #    会被误认成应用。这里按 comm 精确匹配。
+    # ⚠️ 匹配到多个时按 **PID 数值** 最小挑,不能按 /proc 的 glob(字典序)顺序:
+    #    php-fpm 带 --init 时,FPM master 和它的 pool worker **comm 都是 php-fpm**,
+    #    字典序里 "12" 排在 "7" 前面 → 探针会读到 worker(SigCgt 里没有 TERM),
+    #    「有/无 TERM handler」那一格就在 有/无 之间乱跳(实测:两次 CI 实跑
+    #    一次读到 master PID 7 → 有,一次读到 worker PID 10 → 无)。
+    #    master 的 PID 最小 → 按数值排第一个就是它。
     local want="${APP_COMM[$RUNTIME]:-}" info nspid handler has_term
     info=$(docker exec "$name" sh -c "
       for p in /proc/[0-9]*; do
         [ \"\$(cat \$p/comm 2>/dev/null)\" = '$want' ] || continue
-        awk '/^NSpid/{print \$NF}' \$p/status
-        awk '/^SigCgt/{print \$2}' \$p/status
-        break
+        echo \"\${p#/proc/}\"
+      done | sort -n | head -1 | while read pid; do
+        awk '/^NSpid/{print \$NF}' /proc/\$pid/status
+        awk '/^SigCgt/{print \$2}' /proc/\$pid/status
       done" 2>/dev/null | tr -d '\r')
     nspid=$(echo "$info" | sed -n 1p)
     handler=$(echo "$info" | sed -n 2p)
