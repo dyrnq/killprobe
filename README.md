@@ -262,19 +262,19 @@ PID 42     TERM (信号 15): HANDLED  → 有 handler(是否真退出要实测)
 
 ## CI 流水线
 
-五个 job,逐层逼近真实场景:
+七个 job,逐层逼近真实场景:
 
 | workflow | 验证什么 | 需要 VM? | 耗时 |
 |---|---|---|---|
 | [`signal-semantics.yml`](.github/workflows/signal-semantics.yml) | 内核的 PID-1 保护(根因) | 否 | 秒级 |
 | [`systemd-shutdown-wait.yml`](.github/workflows/systemd-shutdown-wait.yml) | 把「会不会卡」的判定标准固化成测试 | 否 | 几分钟 |
 | [`live-restore.yml`](.github/workflows/live-restore.yml) | `live-restore` 让容器活过 `docker.service` 的停止 | 否 | 1 分钟 |
-| [`runtime-matrix.yml`](.github/workflows/runtime-matrix.yml) | 六个运行时的横向对比矩阵 | 否 | 十几分钟 |
+| [`runtime-matrix.yml`](.github/workflows/runtime-matrix.yml) | 12 个变种的横向对比矩阵 | 否 | 十几分钟 |
 | [`signal-sweep.yml`](.github/workflows/signal-sweep.yml) | 信号 × 停止方式 全组合 | 否 | 几分钟 |
 | [`systemd-services.yml`](.github/workflows/systemd-services.yml) | **systemd 服务维度**(KillMode / TimeoutStopSec / ExecStop) | 否 | 1 分钟 |
 | [`qemu-reboot.yml`](.github/workflows/qemu-reboot.yml) | **全套组合**(真 reboot,208 秒那种) | **是** | 几十分钟 |
 
-前四个都在 `ubuntu-latest` 上原生可跑,零 VM。⑤ 用 QEMU + KVM 起一台最小 Debian,
+前六个都在 `ubuntu-latest` 上原生可跑,零 VM。⑦ 用 QEMU + KVM 起一台最小 Debian,
 SSH 进去触发真关机,串口输出落文件直接抓 console。
 
 > **为什么 systemd-shutdown 只在 VM 里跑**:它结尾会调 `reboot(RB_POWER_OFF)`。
@@ -391,7 +391,7 @@ cd poc && ./compare.sh          # 全部运行时
 | `signal-semantics.yml` | 内核的 PID-1 保护(根因) | 否 |
 | `systemd-shutdown-wait.yml` | 把判定标准固化成测试(用仓库自己的镜像) | 否 |
 | `live-restore.yml` | live-restore 让容器活过 `docker.service` 的停止 | 否 |
-| `runtime-matrix.yml` | 六个运行时的横向对比矩阵 | 否 |
+| `runtime-matrix.yml` | 12 个变种的横向对比矩阵 | 否 |
 | `signal-sweep.yml` | 信号 × 停止方式 全组合 | 否 |
 | `systemd-services.yml` | **systemd 服务维度**(KillMode / TimeoutStopSec / ExecStop) | 否 |
 | `qemu-reboot.yml` | **QEMU guest 里完整复现主机重启卡顿 + 抓 console 日志** | 是 |

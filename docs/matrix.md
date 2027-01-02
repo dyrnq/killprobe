@@ -313,7 +313,7 @@ node -e "process.on('SIGINT',()=>{console.log('GOT-SIGINT-HANDLER-RAN');process.
 ## 信号维度:内核丢的不是「SIGTERM」,是**一整类**信号
 
 > `signal-sweep.yml` 实测(`docker stop --signal=X --timeout 5`,artifact `signal-sweep`),
-> 2026-12-31;2027-01-02 本机复跑 `poc/sweep.sh` 校对并补齐了 php-fpm / go / nodehook 三行,
+> 2026-12-31;2027-01-02 本机复跑 `poc/sweep.sh` 校对并补齐了 php-fpm / go / node / nodehook 四行,
 > 老行**一字未改**。
 
 | 运行时 | --init | SIGTERM | SIGINT | SIGHUP | SIGQUIT |
@@ -402,7 +402,7 @@ SIGHUP→129、SIGQUIT→131、SIGINT→130、SIGTERM→143 —— 干净利落�
 | `docker rm -f` | 100~400ms | (已删除) | 强杀 + 删除 |
 
 `docker kill` / `rm -f` **永远秒退** —— 因为 SIGKILL 是唯一能**终止**进程的、对 namespace init
-**强制投递**的信号(内核只豁免 PIDKILL 和 SIGSTOP 两个;SIGSTOP 虽也强制投递,但它不终止进程)。
+**强制投递**的信号(内核只豁免 SIGKILL 和 SIGSTOP 两个;SIGSTOP 虽也强制投递,但它不终止进程)。
 代价是没有任何优雅关闭的机会。
 
 ## 结论

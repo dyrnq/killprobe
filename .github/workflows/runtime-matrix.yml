@@ -9,7 +9,9 @@ name: runtime-matrix
 # 矩阵维度:
 #   运行时  ×  {不带 --init, 带 --init}  ×  {默认 stop 信号, SIGINT}
 #
-# 覆盖:php(cli-server) / python3 / java(纯 main) / springboot / rust / go
+# 覆盖(12 个变种,跟 poc/compare.sh 的 RUNTIMES 一一对应):
+#   php(cli-server) / php-fpm / python3 / java(纯 main) / javahook / springboot
+#   / rust / go / python3(+TERM handler) / go(+Notify 卡死) / node(plain) / node(+TERM 卡死)
 
 on:
   push:
@@ -57,7 +59,7 @@ jobs:
         run: |
           set -uo pipefail
           fail=0
-          for rt in php php-fpm python java springboot rust go pythonsig; do
+          for rt in php php-fpm python java springboot rust go pythonsig node; do
             code=$(awk -F'\t' -v r="$rt" '$1==r && $2=="yes" {print $7; exit}' matrix.tsv)
             echo "  $rt (带 --init) exit=$code"
             case "$code" in
@@ -78,6 +80,32 @@ jobs:
             *) echo "    ✗ 期望 0/143 —— 装了 handler 信号就递送得到,不该卡"; fail=1 ;;
           esac
           echo "  → 和 python3(默认)的 137 对照:同一门语言,只差一个 handler"
+          exit $fail
+
+      - name: 断言 —— plain node:装了 handler 却照样卡(反例)
+        run: |
+          set -uo pipefail
+          fail=0
+          # matrix.tsv 列序(8 列):runtime init signal handler nspid secs code version
+          #   $4 = 应用有 SIGTERM handler(有/无)  $7 = exit code
+          handler=$(awk -F'\t' '$1=="node" && $2=="no" {print $4; exit}' matrix.tsv)
+          code=$(awk -F'\t' '$1=="node" && $2=="no" {print $7; exit}' matrix.tsv)
+          echo "  node (plain,无 --init) handler=$handler exit=$code"
+          [ "$handler" = "有" ] || { echo "    ✗ 期望 有 —— plain node 也装了 SIGTERM handler"; fail=1; }
+          [ "$code" = "137" ] || { echo "    ✗ 期望 137 —— 装了 handler 也照样卡"; fail=1; }
+          echo "  → 「装了 handler」只是必要条件:node 的退出路径是「复位 SIG_DFL 再 raise」,"
+          echo "    重发那一发被 PID-1 保护丢弃 → 卡满宽限期"
+          exit $fail
+
+      - name: 断言 —— go 无 --init 时是 exit 2(Go runtime 兜底,不是卡)
+        run: |
+          set -uo pipefail
+          fail=0
+          code=$(awk -F'\t' '$1=="go" && $2=="no" {print $7; exit}' matrix.tsv)
+          echo "  go (无 --init) exit=$code"
+          [ "$code" = "2" ] || { echo "    ✗ 期望 2 —— Go runtime 兜底 exit(2)"; fail=1; }
+          echo "  → 2 ≠ 137:go 的信号**递送到了**(runtime 给 25 个信号都装了 handler),"
+          echo "    只是退出路径「复位 SIG_DFL 再 raise」的重发被丢弃 → 落到 exit(2)"
           exit $fail
 
       - name: 断言 —— 模式②:handler 卡住,--init 治不了
